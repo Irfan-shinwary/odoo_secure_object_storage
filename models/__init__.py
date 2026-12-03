@@ -5,3 +5,4 @@ from . import secure_document
 from . import ir_binary
 from . import migration
 from . import secure_storage_config
+from . import backup_restore

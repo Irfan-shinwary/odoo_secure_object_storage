@@ -58,7 +58,7 @@
                         retention setting is reserved; automated deletion is not enabled.
                     </div>
                     <div class="alert alert-info" role="alert">
-                        The scheduled backup runs in the Odoo server timezone.
+                        The scheduled backup uses the scheduler user's configured timezone.
                         Configure the default location before enabling the schedule.
                     </div>
                 </sheet>

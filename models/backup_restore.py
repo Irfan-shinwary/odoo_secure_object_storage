@@ -244,12 +244,13 @@ class SecureStorageRestore(models.Model):
     )
     backup_path = fields.Char(required=True)
     state = fields.Selection(
-        [("draft", "Draft"), ("queued", "Queued"), ("running", "Running"),
+        [("draft", "Draft"), ("preflight", "Preflight"), ("queued", "Queued"), ("running", "Running"),
          ("done", "Completed"), ("failed", "Failed"),
          ("conflict", "Conflicts Found")],
         default="draft", required=True, index=True, readonly=True,
     )
     next_index = fields.Integer(default=0, readonly=True)
+    preflight_index = fields.Integer(default=0, readonly=True)
     total_objects = fields.Integer(readonly=True)
     restored_count = fields.Integer(readonly=True)
     skipped_count = fields.Integer(readonly=True)
@@ -271,13 +272,15 @@ class SecureStorageRestore(models.Model):
                 raise UserError(_("Confirm the maintenance window before restoring."))
             try:
                 _, manifest = backup_restore.load_and_validate_manifest(
-                    record.location_id.path, record.backup_path
+                    record.location_id.path, record.backup_path, verify_files=False
                 )
             except backup_restore.BackupRestoreError as exc:
                 raise UserError(str(exc)) from exc
             record.write({
                 "total_objects": len(manifest["objects"]),
-                "state": "queued",
+                "preflight_index": 0,
+                "next_index": 0,
+                "state": "preflight",
             })
         return True
 
@@ -288,12 +291,24 @@ class SecureStorageRestore(models.Model):
         if not self.env.cr.fetchone()[0]:
             _logger.info("MinIO storage operation skipped: another backup/restore worker holds the lock.")
             return False
-        job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
+        job = self.sudo().search([("state", "in", ["preflight", "queued", "running"])], order="id", limit=1)
         if not job:
             return False
+        config = self.env["secure.storage.backup.config"].sudo().get_config()
+        if job.state == "preflight":
+            checked = backup_restore.preflight_restore_batch(
+                job.location_id.path,
+                job.backup_path,
+                os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip(),
+                job.preflight_index,
+                config.batch_size,
+            )
+            job.write({"preflight_index": checked["next_index"]})
+            if checked["done"]:
+                job.write({"state": "queued"})
+            return checked
         if job.state == "queued":
             job.write({"state": "running", "started_at": fields.Datetime.now()})
-        config = self.env["secure.storage.backup.config"].sudo().get_config()
         result = backup_restore.restore_batch(
             job.location_id.path,
             job.backup_path,
@@ -320,7 +335,7 @@ class SecureStorageRestore(models.Model):
         try:
             return self.sudo()._process_queued_batch()
         except Exception:
-            job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
+            job = self.sudo().search([("state", "in", ["preflight", "queued", "running"])], order="id", limit=1)
             if job:
                 job.write({
                     "state": "failed",

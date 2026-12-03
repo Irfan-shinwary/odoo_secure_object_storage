@@ -128,7 +128,7 @@ class SecureStorageBackup(models.Model):
                 raise UserError(_("Only failed backup jobs can be restarted. Create a new job for a new backup."))
             # Keep the job UUID and work path. The worker reconciles durable
             # checkpoint files against the database cursor before continuing.
-            record.write({
+            record.sudo().write({
                 "state": "queued",
                 "error_message": False,
                 "completed_at": False,
@@ -362,7 +362,7 @@ class SecureStorageRestore(models.Model):
                 )
             except backup_restore.BackupRestoreError as exc:
                 raise UserError(str(exc)) from exc
-            record.write({
+            record.sudo().write({
                 "total_objects": len(manifest["objects"]),
                 "preflight_index": 0,
                 "next_index": 0,

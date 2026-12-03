@@ -409,25 +409,40 @@ def load_and_validate_manifest(location_path, backup_path, verify_files=True):
     return backup_dir, manifest
 
 
-def preflight_restore(location_path, backup_path, target_bucket):
-    """Validate backup integrity and Vault Transit compatibility before upload."""
-    backup_dir, manifest = load_and_validate_manifest(location_path, backup_path)
+def preflight_restore_batch(location_path, backup_path, target_bucket, start_index, batch_size):
+    """Verify local ciphertext and Vault Transit compatibility in bounded batches."""
+    backup_dir, manifest = load_and_validate_manifest(
+        location_path, backup_path, verify_files=False
+    )
     client = object_storage._client()
     if not client.bucket_exists(target_bucket):
         raise BackupRestoreError("The configured target MinIO bucket does not exist.")
-    for entry in manifest["objects"]:
+    entries = manifest["objects"]
+    end = min(len(entries), start_index + batch_size)
+    checked = 0
+    for entry in entries[start_index:end]:
+        name = entry["object_name"]
+        source = backup_dir / "objects" / name
+        size, digest = _hash_file(source)
+        if size != int(entry["size"]) or digest != entry["ciphertext_sha256"]:
+            raise BackupRestoreError("Backup object integrity verification failed: %s" % name)
         metadata = entry["metadata"]
         if metadata.get("storage-format") != "odoo-vault-aesgcm-stream-v1":
-            raise BackupRestoreError("Unsupported encrypted storage format in object %s." % entry["object_name"])
+            raise BackupRestoreError("Unsupported encrypted storage format in object %s." % name)
         wrapped_key = metadata.get("wrapped-key")
         if not wrapped_key:
-            raise BackupRestoreError("Vault-wrapped key is missing for object %s." % entry["object_name"])
+            raise BackupRestoreError("Vault-wrapped key is missing for object %s." % name)
         try:
             key = key_provider.unwrap_data_key(wrapped_key)
             del key
         except Exception as exc:
-            raise BackupRestoreError("Vault Transit cannot unwrap an object key in this backup.") from exc
-    return backup_dir, manifest
+            raise BackupRestoreError(
+                "Vault Transit cannot unwrap an object key in this backup."
+            ) from exc
+        checked += 1
+    return {"next_index": end, "checked": checked, "done": end >= len(entries),
+            "total": len(entries)}
+
 
 
 def _is_missing_object_error(exc):

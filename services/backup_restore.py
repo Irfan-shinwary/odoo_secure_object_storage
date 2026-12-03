@@ -14,6 +14,7 @@ from pathlib import Path
 from minio.error import S3Error
 
 from . import object_storage, key_provider
+from .streaming_encryption import decrypt_stream
 
 
 OBJECT_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -283,6 +284,10 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
         content_type = getattr(stat, "content_type", None) or "application/octet-stream"
         target = objects_dir / name
         digest = _download_to_file(client, bucket, name, target, size, version_id=version_id)
+        after_stat = client.stat_object(bucket, name, version_id=version_id)
+        if (getattr(after_stat, "etag", None) != getattr(stat, "etag", None)
+                or int(after_stat.size or 0) != size):
+            raise BackupRestoreError("MinIO object changed during backup: %s" % name)
         entry = {
             "object_name": name,
             "size": size,
@@ -434,6 +439,14 @@ def preflight_restore_batch(location_path, backup_path, target_bucket, start_ind
             raise BackupRestoreError("Vault-wrapped key is missing for object %s." % name)
         try:
             key = key_provider.unwrap_data_key(wrapped_key)
+            expected_plaintext_size = int(metadata["plaintext-size"])
+            expected_plaintext_sha256 = metadata["plaintext-sha256"]
+            with open(source, "rb") as encrypted_stream:
+                for _chunk in decrypt_stream(
+                    encrypted_stream, key, name,
+                    expected_plaintext_size, expected_plaintext_sha256,
+                ):
+                    pass
             del key
         except Exception as exc:
             raise BackupRestoreError(

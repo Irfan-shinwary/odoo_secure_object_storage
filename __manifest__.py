@@ -13,6 +13,7 @@
         "security/security.xml",
         "security/ir.model.access.csv",
         "data/secure_storage_config_data.xml",
+        "data/backup_restore_config_data.xml",
         "views/menu.xml",
         "wizard/discovery_wizard.xml",
         "views/migration_views.xml",

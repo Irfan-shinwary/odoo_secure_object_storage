@@ -110,6 +110,14 @@
                     <group string="Failure Details" invisible="not error_message">
                         <field name="error_message" nolabel="1" readonly="1"/>
                     </group>
+                    <div class="alert alert-warning" role="alert">
+                        Before creating a backup, quiesce writes to the source bucket
+                        or use an application-consistent maintenance window. MinIO
+                        object listing is not a point-in-time snapshot; concurrent
+                        writes or deletes can otherwise produce a mixed-time inventory.
+                        V1 captures current object state only, not historical versions
+                        or delete-marker history.
+                    </div>
                     <div class="alert alert-info" role="alert">
                         Backup processing is asynchronous. The scheduled worker
                         processes a bounded batch each run.

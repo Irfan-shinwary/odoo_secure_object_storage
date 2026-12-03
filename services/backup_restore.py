@@ -8,13 +8,12 @@ import json
 import os
 import re
 import shutil
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from minio.error import S3Error
 
-from . import object_storage
+from . import object_storage, key_provider
 
 
 OBJECT_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -227,6 +226,7 @@ def begin_backup(location_path, backup_uuid, bucket):
         "backup_type": "encrypted-object-payload-and-metadata",
         "backup_scope": "current-object-state",
         "versioning_status": versioning_status,
+        "version_scope": "latest-current-object-state-only",
     }
     manifest = work_dir / "manifest.json"
     with open(manifest, "w", encoding="utf-8") as stream:
@@ -254,6 +254,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
         recursive=True,
         start_after=cursor or None,
         include_user_meta=True,
+        include_version=False,
     )
 
     processed = 0
@@ -370,8 +371,31 @@ def load_and_validate_manifest(location_path, backup_path):
             raise BackupRestoreError("Backup object checksum verification failed: %s" % name)
         if not isinstance(entry.get("metadata"), dict):
             raise BackupRestoreError("Manifest object metadata is invalid.")
+        if not isinstance(entry.get("content_type"), str) or not entry.get("content_type"):
+            raise BackupRestoreError("Manifest object content type is invalid.")
     if len(objects) != int(manifest.get("object_count", -1)):
         raise BackupRestoreError("Manifest object count does not match its inventory.")
+    return backup_dir, manifest
+
+
+def preflight_restore(location_path, backup_path, target_bucket):
+    """Validate backup integrity and Vault Transit compatibility before upload."""
+    backup_dir, manifest = load_and_validate_manifest(location_path, backup_path)
+    client = object_storage._client()
+    if not client.bucket_exists(target_bucket):
+        raise BackupRestoreError("The configured target MinIO bucket does not exist.")
+    for entry in manifest["objects"]:
+        metadata = entry["metadata"]
+        if metadata.get("storage-format") != "odoo-vault-aesgcm-stream-v1":
+            raise BackupRestoreError("Unsupported encrypted storage format in object %s." % entry["object_name"])
+        wrapped_key = metadata.get("wrapped-key")
+        if not wrapped_key:
+            raise BackupRestoreError("Vault-wrapped key is missing for object %s." % entry["object_name"])
+        try:
+            key = key_provider.unwrap_data_key(wrapped_key)
+            del key
+        except Exception as exc:
+            raise BackupRestoreError("Vault Transit cannot unwrap an object key in this backup.") from exc
     return backup_dir, manifest
 
 

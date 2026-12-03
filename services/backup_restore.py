@@ -168,7 +168,7 @@ def _download_to_file(client, bucket, object_name, destination, expected_size, v
     temporary = str(destination) + ".part"
     try:
         response = client.get_object(bucket, object_name, version_id=version_id)
-        with open(temporary, "xb") as output:
+        with open(temporary, "wb") as output:
             while True:
                 chunk = response.read(COPY_BUFFER_SIZE)
                 if not chunk:
@@ -214,6 +214,7 @@ def begin_backup(location_path, backup_uuid, bucket):
         raise BackupRestoreError("Backup destination already exists.")
     work_dir.mkdir(mode=0o700)
     (work_dir / "objects").mkdir(mode=0o700)
+    (work_dir / "entries").mkdir(mode=0o700)
     client = object_storage._client()
     if not client.bucket_exists(bucket):
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -233,9 +234,10 @@ def begin_backup(location_path, backup_uuid, bucket):
         "versioning_status": versioning_status,
         "version_scope": "latest-current-object-state-only",
     }
-    manifest = work_dir / "manifest.json"
-    with open(manifest, "w", encoding="utf-8") as stream:
-        stream.write(json.dumps(header, sort_keys=True)[:-1] + ',"objects":[\n')
+    with open(work_dir / "manifest.header.json", "w", encoding="utf-8") as stream:
+        json.dump(header, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
         stream.flush()
         os.fsync(stream.fileno())
     return str(work_dir), str(final_dir)
@@ -252,7 +254,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
         raise BackupRestoreError("Backup working directory cannot be a symbolic link.")
 
     client = object_storage._client()
-    manifest_path = work_dir / "manifest.json"
+    entries_dir = work_dir / "entries"
     objects_dir = work_dir / "objects"
     iterator = client.list_objects(
         bucket,
@@ -295,8 +297,13 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
             "ciphertext_sha256": digest,
             "backup_file": "objects/" + name,
         }
-        _append_manifest_entry(manifest_path, entry, has_entries)
-        has_entries = True
+        entry_path = entries_dir / (name + ".json")
+        temporary_entry = entries_dir / (name + ".json.part")
+        with open(temporary_entry, "w", encoding="utf-8") as stream:
+            json.dump(entry, stream, sort_keys=True, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_entry, entry_path)
         processed += 1
         object_count += 1
         total_bytes += size
@@ -308,13 +315,30 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
         exhausted = True
 
     if exhausted or processed < batch_size:
-        with open(manifest_path, "a", encoding="utf-8") as stream:
-            stream.write(
-                '\n],"object_count":%d,"total_bytes":%d,"backup_completed_utc":"%s"}'
-                % (object_count, total_bytes, utc_now())
-            )
+        with open(work_dir / "manifest.header.json", "r", encoding="utf-8") as stream:
+            header = json.load(stream)
+        entries = []
+        calculated_bytes = 0
+        for entry_file in sorted(entries_dir.glob("*.json")):
+            with open(entry_file, "r", encoding="utf-8") as stream:
+                entry = json.load(stream)
+            entries.append(entry)
+            calculated_bytes += int(entry["size"])
+        if len(entries) != object_count or calculated_bytes != total_bytes:
+            raise BackupRestoreError("Backup checkpoint does not match the durable object inventory.")
+        manifest = dict(header)
+        manifest.update({
+            "objects": entries,
+            "object_count": len(entries),
+            "total_bytes": calculated_bytes,
+            "backup_completed_utc": utc_now(),
+        })
+        manifest_temp = work_dir / "manifest.json.part"
+        with open(manifest_temp, "w", encoding="utf-8") as stream:
+            json.dump(manifest, stream, sort_keys=True, separators=(",", ":"))
             stream.flush()
             os.fsync(stream.fileno())
+        os.replace(manifest_temp, work_dir / "manifest.json")
         with open(work_dir / "COMPLETE", "x", encoding="ascii") as stream:
             stream.write(utc_now() + "\n")
             stream.flush()

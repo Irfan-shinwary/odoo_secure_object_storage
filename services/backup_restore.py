@@ -55,18 +55,23 @@ def validate_backup_location(path, require_write=True):
     candidate = Path(path).expanduser()
     if not candidate.is_absolute():
         raise BackupRestoreError("Backup location must be an absolute path.")
-    if candidate.exists() and candidate.is_symlink():
-        raise BackupRestoreError("Backup location cannot be a symbolic link.")
+    lexical = candidate.absolute()
+    current = Path(lexical.anchor)
+    for part in lexical.parts[1:]:
+        current = current / part
+        if current.exists() and current.is_symlink():
+            raise BackupRestoreError("Backup location cannot contain symbolic links.")
     resolved = candidate.resolve(strict=True)
     if not resolved.is_dir():
         raise BackupRestoreError("Backup location must be an existing directory.")
 
     approved = False
+    approved_root = None
     for root in _approved_roots():
         try:
-            relative = resolved.relative_to(root)
-            # The root itself is allowed; backup sets are created beneath it.
+            resolved.relative_to(root)
             approved = True
+            approved_root = root
             break
         except ValueError:
             continue
@@ -75,7 +80,7 @@ def validate_backup_location(path, require_write=True):
 
     # Reject symlink components between the approved root and destination.
     current = resolved
-    while current != root:
+    while current != approved_root:
         if current.is_symlink():
             raise BackupRestoreError("Backup location contains a symbolic link.")
         current = current.parent
@@ -87,7 +92,10 @@ def validate_backup_location(path, require_write=True):
 
 def _safe_backup_directory(location_path, backup_path):
     root = validate_backup_location(location_path, require_write=False)
-    candidate = Path(backup_path).resolve(strict=True)
+    raw_candidate = Path(backup_path)
+    if raw_candidate.is_symlink():
+        raise BackupRestoreError("Backup directory cannot be a symbolic link.")
+    candidate = raw_candidate.resolve(strict=True)
     if candidate.is_symlink() or candidate.parent != root:
         raise BackupRestoreError("Backup directory is not a direct child of its approved location.")
     if not candidate.is_dir():
@@ -219,11 +227,10 @@ def begin_backup(location_path, backup_uuid, bucket):
         "backup_type": "encrypted-object-payload-and-metadata",
         "backup_scope": "current-object-state",
         "versioning_status": versioning_status,
-        "objects": [
     }
     manifest = work_dir / "manifest.json"
     with open(manifest, "w", encoding="utf-8") as stream:
-        stream.write(json.dumps(header, sort_keys=True)[:-1])
+        stream.write(json.dumps(header, sort_keys=True)[:-1] + ',"objects":[\n')
         stream.flush()
         os.fsync(stream.fileno())
     return str(work_dir), str(final_dir)

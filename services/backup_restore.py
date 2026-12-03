@@ -156,13 +156,13 @@ def _hash_remote_object(client, bucket, object_name):
     return size, digest.hexdigest()
 
 
-def _download_to_file(client, bucket, object_name, destination, expected_size):
+def _download_to_file(client, bucket, object_name, destination, expected_size, version_id=None):
     response = None
     digest = hashlib.sha256()
     size = 0
     temporary = str(destination) + ".part"
     try:
-        response = client.get_object(bucket, object_name)
+        response = client.get_object(bucket, object_name, version_id=version_id)
         with open(temporary, "xb") as output:
             while True:
                 chunk = response.read(COPY_BUFFER_SIZE)
@@ -254,7 +254,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
         recursive=True,
         start_after=cursor or None,
         include_user_meta=True,
-        include_version=False,
+        include_version=True,
     )
 
     processed = 0
@@ -265,16 +265,21 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
     for listed in iterator:
         exhausted = False
         name = listed.object_name
+        if getattr(listed, "is_latest", None) is False:
+            continue
+        if getattr(listed, "is_delete_marker", False):
+            continue
         if not name or not OBJECT_KEY_RE.fullmatch(name):
             raise BackupRestoreError(
                 "Unexpected MinIO object key encountered; backup stopped."
             )
-        stat = client.stat_object(bucket, name)
+        version_id = getattr(listed, "version_id", None)
+        stat = client.stat_object(bucket, name, version_id=version_id)
         size = int(stat.size or 0)
         metadata = _metadata_from_stat(stat)
         content_type = getattr(stat, "content_type", None) or "application/octet-stream"
         target = objects_dir / name
-        digest = _download_to_file(client, bucket, name, target, size)
+        digest = _download_to_file(client, bucket, name, target, size, version_id=version_id)
         entry = {
             "object_name": name,
             "size": size,
@@ -285,7 +290,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
                 stat.last_modified.isoformat()
                 if getattr(stat, "last_modified", None) else None
             ),
-            "version_id": getattr(stat, "version_id", None),
+            "version_id": version_id,
             "ciphertext_sha256": digest,
             "backup_file": "objects/" + name,
         }
@@ -336,7 +341,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
     }
 
 
-def load_and_validate_manifest(location_path, backup_path):
+def load_and_validate_manifest(location_path, backup_path, verify_files=True):
     backup_dir = _safe_backup_directory(location_path, backup_path)
     if not (backup_dir / "COMPLETE").is_file():
         raise BackupRestoreError("Backup is incomplete: COMPLETE marker is missing.")
@@ -364,11 +369,12 @@ def load_and_validate_manifest(location_path, backup_path):
         file_path = backup_dir / "objects" / name
         if file_path.is_symlink() or not file_path.is_file():
             raise BackupRestoreError("A manifest object file is missing or unsafe.")
-        size, digest = _hash_file(file_path)
-        if size != int(entry.get("size", -1)):
-            raise BackupRestoreError("Backup object size verification failed: %s" % name)
-        if digest != entry.get("ciphertext_sha256"):
-            raise BackupRestoreError("Backup object checksum verification failed: %s" % name)
+        if verify_files:
+            size, digest = _hash_file(file_path)
+            if size != int(entry.get("size", -1)):
+                raise BackupRestoreError("Backup object size verification failed: %s" % name)
+            if digest != entry.get("ciphertext_sha256"):
+                raise BackupRestoreError("Backup object checksum verification failed: %s" % name)
         if not isinstance(entry.get("metadata"), dict):
             raise BackupRestoreError("Manifest object metadata is invalid.")
         if not isinstance(entry.get("content_type"), str) or not entry.get("content_type"):
@@ -405,7 +411,7 @@ def _is_missing_object_error(exc):
 
 def restore_batch(location_path, backup_path, bucket, start_index, batch_size):
     """Restore missing objects; skip identical objects; never intentionally overwrite conflicts."""
-    backup_dir, manifest = load_and_validate_manifest(location_path, backup_path)
+    backup_dir, manifest = load_and_validate_manifest(location_path, backup_path, verify_files=False)
     entries = manifest["objects"]
     client = object_storage._client()
     restored = skipped = conflicts = processed = 0
@@ -416,6 +422,9 @@ def restore_batch(location_path, backup_path, bucket, start_index, batch_size):
         source = backup_dir / "objects" / name
         size = int(entry["size"])
         digest = entry["ciphertext_sha256"]
+        local_size, local_digest = _hash_file(source)
+        if local_size != size or local_digest != digest:
+            raise BackupRestoreError("Backup object failed integrity verification: %s" % name)
         metadata = entry["metadata"]
         content_type = entry.get("content_type") or "application/octet-stream"
 

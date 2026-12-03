@@ -191,7 +191,7 @@
         <field name="name">Backup Configuration</field>
         <field name="res_model">secure.storage.backup.config</field>
         <field name="view_mode">form</field>
-        <field name="res_id" eval="False"/>
+        <field name="res_id" eval="ref('secure_storage_backup_config_main')"/>
     </record>
     <record id="action_secure_storage_backups" model="ir.actions.act_window">
         <field name="name">Backup Records</field>

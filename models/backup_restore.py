@@ -1,6 +1,8 @@
 import logging
 import os
+import shutil
 import uuid
+from pathlib import Path
 
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError, ValidationError
@@ -105,7 +107,7 @@ class SecureStorageBackup(models.Model):
     )
     state = fields.Selection(
         [("queued", "Queued"), ("running", "Running"),
-         ("done", "Completed"), ("failed", "Failed")],
+         ("done", "Completed"), ("failed", "Failed"), ("expired", "Expired")],
         default="queued", required=True, index=True, readonly=True,
     )
     work_path = fields.Char(readonly=True)
@@ -132,15 +134,47 @@ class SecureStorageBackup(models.Model):
 
     @api.model
     def action_create_manual(self, location_id):
+        if not self.env.user.has_group("odoo_secure_object_storage.group_secure_storage_backup_manager"):
+            raise UserError(_("You are not authorized to create MinIO backups."))
         location = self.env["secure.storage.backup.location"].browse(location_id).exists()
         if not location or not location.active:
             raise UserError(_("Select an active approved backup location."))
-        return self.create({
+        backup_restore.validate_backup_location(location.path, require_write=True)
+        return self.sudo().create({
             "name": _("MinIO Backup %s") % fields.Datetime.now(),
             "backup_uuid": uuid.uuid4().hex,
             "location_id": location.id,
             "state": "queued",
+            "requested_by": self.env.user.id,
         })
+
+    @api.model
+    def cron_prune_backups(self):
+        config = self.env["secure.storage.backup.config"].sudo().get_config()
+        locations = self.env["secure.storage.backup.location"].sudo().search([])
+        for location in locations:
+            completed = self.sudo().search([
+                ("location_id", "=", location.id),
+                ("state", "=", "done"),
+                ("backup_path", "!=", False),
+            ], order="completed_at desc, id desc")
+            for job in completed[config.retention_count:]:
+                try:
+                    root = backup_restore.validate_backup_location(location.path)
+                    candidate = Path(job.backup_path)
+                    if candidate.is_symlink():
+                        raise backup_restore.BackupRestoreError("Refusing to prune a symbolic-link backup path.")
+                    resolved = candidate.resolve(strict=True)
+                    if resolved.parent != root or resolved.name != ("minio-backup-" + job.backup_uuid):
+                        raise backup_restore.BackupRestoreError("Backup path is outside its managed location.")
+                    if not (resolved / "COMPLETE").is_file() or not (resolved / "manifest.json").is_file():
+                        raise backup_restore.BackupRestoreError("Refusing to prune an incomplete backup set.")
+                    shutil.rmtree(str(resolved))
+                    job.write({"state": "expired"})
+                    _logger.info("Expired MinIO backup record %s after retention pruning.", job.id)
+                except Exception:
+                    _logger.exception("Could not prune expired MinIO backup record %s.", job.id)
+        return True
 
     @api.model
     def _process_queued_batch(self):
@@ -283,7 +317,23 @@ class SecureStorageRestore(models.Model):
         help="Confirm that application writes to the target bucket are quiesced for this restore window.",
     )
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        if not self.env.user.has_group("odoo_secure_object_storage.group_secure_storage_backup_manager"):
+            raise UserError(_("You are not authorized to create restore operations."))
+        for vals in vals_list:
+            if vals.get("state", "draft") != "draft":
+                raise UserError(_("Restore operations must be created in Draft state."))
+            location = self.env["secure.storage.backup.location"].browse(vals.get("location_id")).exists()
+            if not location or not location.active:
+                raise UserError(_("Select an active approved backup location."))
+            if not vals.get("backup_path"):
+                raise UserError(_("Select a backup directory."))
+        return super().create(vals_list)
+
     def action_queue_restore(self):
+        if not self.env.user.has_group("odoo_secure_object_storage.group_secure_storage_backup_manager"):
+            raise UserError(_("You are not authorized to queue restore operations."))
         for record in self:
             if record.state != "draft":
                 raise UserError(_("Only a draft restore operation can be queued."))

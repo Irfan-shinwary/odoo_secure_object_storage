@@ -1,0 +1,446 @@
+"""Object-level encrypted MinIO backup and restore primitives.
+
+Backup files contain the original ciphertext and MinIO user metadata. They are
+never decrypted or re-encrypted by this module.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from minio.error import S3Error
+
+from . import object_storage
+
+
+OBJECT_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
+MANIFEST_SCHEMA_VERSION = 1
+COPY_BUFFER_SIZE = 1024 * 1024
+
+
+class BackupRestoreError(Exception):
+    """Raised for backup/restore validation or execution failures."""
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _approved_roots():
+    raw = os.getenv("ODOO_SECURE_STORAGE_BACKUP_ROOTS", "").strip()
+    if not raw:
+        raise BackupRestoreError(
+            "No backup roots are approved. Configure "
+            "ODOO_SECURE_STORAGE_BACKUP_ROOTS for the Odoo process."
+        )
+    roots = []
+    for item in raw.split(os.pathsep):
+        item = item.strip()
+        if item:
+            root = Path(item).expanduser().resolve(strict=True)
+            if not root.is_dir() or root.is_symlink():
+                raise BackupRestoreError("An approved backup root is invalid.")
+            roots.append(root)
+    if not roots:
+        raise BackupRestoreError("No valid backup roots are configured.")
+    return roots
+
+
+def validate_backup_location(path, require_write=True):
+    """Return a resolved, approved directory; reject symlinks and traversal."""
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        raise BackupRestoreError("Backup location must be an absolute path.")
+    if candidate.exists() and candidate.is_symlink():
+        raise BackupRestoreError("Backup location cannot be a symbolic link.")
+    resolved = candidate.resolve(strict=True)
+    if not resolved.is_dir():
+        raise BackupRestoreError("Backup location must be an existing directory.")
+
+    approved = False
+    for root in _approved_roots():
+        try:
+            relative = resolved.relative_to(root)
+            # The root itself is allowed; backup sets are created beneath it.
+            approved = True
+            break
+        except ValueError:
+            continue
+    if not approved:
+        raise BackupRestoreError("Backup location is outside approved backup roots.")
+
+    # Reject symlink components between the approved root and destination.
+    current = resolved
+    while current != root:
+        if current.is_symlink():
+            raise BackupRestoreError("Backup location contains a symbolic link.")
+        current = current.parent
+
+    if require_write and not os.access(str(resolved), os.W_OK | os.X_OK):
+        raise BackupRestoreError("Backup location is not writable by the Odoo service.")
+    return resolved
+
+
+def _safe_backup_directory(location_path, backup_path):
+    root = validate_backup_location(location_path, require_write=False)
+    candidate = Path(backup_path).resolve(strict=True)
+    if candidate.is_symlink() or candidate.parent != root:
+        raise BackupRestoreError("Backup directory is not a direct child of its approved location.")
+    if not candidate.is_dir():
+        raise BackupRestoreError("Backup directory does not exist.")
+    return candidate
+
+
+def _metadata_from_stat(stat):
+    result = {}
+    for key, value in (getattr(stat, "metadata", None) or {}).items():
+        name = str(key).lower().strip()
+        if name.startswith("x-amz-meta-"):
+            result[name[len("x-amz-meta-"):]] = str(value).strip()
+    return result
+
+
+def _metadata_matches(actual, expected):
+    actual_normalized = {
+        str(key).lower(): str(value).strip()
+        for key, value in (actual or {}).items()
+    }
+    expected_normalized = {
+        str(key).lower(): str(value).strip()
+        for key, value in (expected or {}).items()
+    }
+    return all(actual_normalized.get(key) == value
+               for key, value in expected_normalized.items())
+
+
+def _hash_file(path):
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as stream:
+        while True:
+            chunk = stream.read(COPY_BUFFER_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return size, digest.hexdigest()
+
+
+def _hash_remote_object(client, bucket, object_name):
+    response = None
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        response = client.get_object(bucket, object_name)
+        while True:
+            chunk = response.read(COPY_BUFFER_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    finally:
+        if response is not None:
+            response.close()
+            response.release_conn()
+    return size, digest.hexdigest()
+
+
+def _download_to_file(client, bucket, object_name, destination, expected_size):
+    response = None
+    digest = hashlib.sha256()
+    size = 0
+    temporary = str(destination) + ".part"
+    try:
+        response = client.get_object(bucket, object_name)
+        with open(temporary, "xb") as output:
+            while True:
+                chunk = response.read(COPY_BUFFER_SIZE)
+                if not chunk:
+                    break
+                output.write(chunk)
+                digest.update(chunk)
+                size += len(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+        if size != expected_size:
+            raise BackupRestoreError(
+                "Object size changed or download was truncated: %s" % object_name
+            )
+        os.replace(temporary, destination)
+        return digest.hexdigest()
+    except Exception:
+        try:
+            if os.path.exists(temporary):
+                os.remove(temporary)
+        except OSError:
+            pass
+        raise
+    finally:
+        if response is not None:
+            response.close()
+            response.release_conn()
+
+
+def _append_manifest_entry(manifest_path, entry, has_entries):
+    with open(manifest_path, "a", encoding="utf-8") as stream:
+        if has_entries:
+            stream.write(",\n")
+        stream.write(json.dumps(entry, sort_keys=True, separators=(",", ":")))
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def begin_backup(location_path, backup_uuid, bucket):
+    location = validate_backup_location(location_path)
+    work_dir = location / (".minio-backup-" + backup_uuid + ".partial")
+    final_dir = location / ("minio-backup-" + backup_uuid)
+    if work_dir.exists() or final_dir.exists():
+        raise BackupRestoreError("Backup destination already exists.")
+    work_dir.mkdir(mode=0o700)
+    (work_dir / "objects").mkdir(mode=0o700)
+    client = object_storage._client()
+    if not client.bucket_exists(bucket):
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise BackupRestoreError("Configured MinIO bucket does not exist.")
+    try:
+        versioning = client.get_bucket_versioning(bucket)
+        versioning_status = getattr(versioning, "status", None) or "Unversioned"
+    except Exception:
+        versioning_status = "Unknown"
+    header = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "backup_id": backup_uuid,
+        "backup_created_utc": utc_now(),
+        "source_bucket": bucket,
+        "backup_type": "encrypted-object-payload-and-metadata",
+        "backup_scope": "current-object-state",
+        "versioning_status": versioning_status,
+        "objects": [
+    }
+    manifest = work_dir / "manifest.json"
+    with open(manifest, "w", encoding="utf-8") as stream:
+        stream.write(json.dumps(header, sort_keys=True)[:-1])
+        stream.flush()
+        os.fsync(stream.fileno())
+    return str(work_dir), str(final_dir)
+
+
+def backup_batch(location_path, work_path, final_path, bucket, cursor,
+                 batch_size, object_count, total_bytes):
+    """Copy at most batch_size current objects; return updated checkpoint."""
+    location = validate_backup_location(location_path)
+    work_dir = Path(work_path).resolve(strict=True)
+    if work_dir.parent != location or not work_dir.name.endswith(".partial"):
+        raise BackupRestoreError("Backup working directory is outside its approved location.")
+    if work_dir.is_symlink():
+        raise BackupRestoreError("Backup working directory cannot be a symbolic link.")
+
+    client = object_storage._client()
+    manifest_path = work_dir / "manifest.json"
+    objects_dir = work_dir / "objects"
+    iterator = client.list_objects(
+        bucket,
+        recursive=True,
+        start_after=cursor or None,
+        include_user_meta=True,
+    )
+
+    processed = 0
+    has_entries = object_count > 0
+    last_name = cursor
+    exhausted = True
+
+    for listed in iterator:
+        exhausted = False
+        name = listed.object_name
+        if not name or not OBJECT_KEY_RE.fullmatch(name):
+            raise BackupRestoreError(
+                "Unexpected MinIO object key encountered; backup stopped."
+            )
+        stat = client.stat_object(bucket, name)
+        size = int(stat.size or 0)
+        metadata = _metadata_from_stat(stat)
+        content_type = getattr(stat, "content_type", None) or "application/octet-stream"
+        target = objects_dir / name
+        digest = _download_to_file(client, bucket, name, target, size)
+        entry = {
+            "object_name": name,
+            "size": size,
+            "content_type": content_type,
+            "metadata": metadata,
+            "etag": getattr(stat, "etag", None),
+            "last_modified": (
+                stat.last_modified.isoformat()
+                if getattr(stat, "last_modified", None) else None
+            ),
+            "version_id": getattr(stat, "version_id", None),
+            "ciphertext_sha256": digest,
+            "backup_file": "objects/" + name,
+        }
+        _append_manifest_entry(manifest_path, entry, has_entries)
+        has_entries = True
+        processed += 1
+        object_count += 1
+        total_bytes += size
+        last_name = name
+        if processed >= batch_size:
+            break
+
+    if processed == 0:
+        exhausted = True
+
+    if exhausted or processed < batch_size:
+        with open(manifest_path, "a", encoding="utf-8") as stream:
+            stream.write(
+                '\n],"object_count":%d,"total_bytes":%d,"backup_completed_utc":"%s"}'
+                % (object_count, total_bytes, utc_now())
+            )
+            stream.flush()
+            os.fsync(stream.fileno())
+        with open(work_dir / "COMPLETE", "x", encoding="ascii") as stream:
+            stream.write(utc_now() + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        final = Path(final_path)
+        if final.exists():
+            raise BackupRestoreError("Final backup directory already exists.")
+        os.replace(str(work_dir), str(final))
+        return {
+            "cursor": last_name or cursor,
+            "object_count": object_count,
+            "total_bytes": total_bytes,
+            "processed": processed,
+            "done": True,
+            "final_path": str(final),
+        }
+
+    return {
+        "cursor": last_name,
+        "object_count": object_count,
+        "total_bytes": total_bytes,
+        "processed": processed,
+        "done": False,
+        "final_path": False,
+    }
+
+
+def load_and_validate_manifest(location_path, backup_path):
+    backup_dir = _safe_backup_directory(location_path, backup_path)
+    if not (backup_dir / "COMPLETE").is_file():
+        raise BackupRestoreError("Backup is incomplete: COMPLETE marker is missing.")
+    manifest_path = backup_dir / "manifest.json"
+    with open(manifest_path, "r", encoding="utf-8") as stream:
+        manifest = json.load(stream)
+    if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
+        raise BackupRestoreError("Unsupported backup manifest schema version.")
+    if manifest.get("backup_type") != "encrypted-object-payload-and-metadata":
+        raise BackupRestoreError("Backup type is not supported.")
+    objects = manifest.get("objects")
+    if not isinstance(objects, list):
+        raise BackupRestoreError("Backup manifest object inventory is invalid.")
+    seen = set()
+    for entry in objects:
+        name = entry.get("object_name")
+        if not isinstance(name, str) or not OBJECT_KEY_RE.fullmatch(name):
+            raise BackupRestoreError("Manifest contains an invalid object key.")
+        if name in seen:
+            raise BackupRestoreError("Manifest contains duplicate object keys.")
+        seen.add(name)
+        relative = entry.get("backup_file")
+        if relative != "objects/" + name:
+            raise BackupRestoreError("Manifest contains an unsafe backup file path.")
+        file_path = backup_dir / "objects" / name
+        if file_path.is_symlink() or not file_path.is_file():
+            raise BackupRestoreError("A manifest object file is missing or unsafe.")
+        size, digest = _hash_file(file_path)
+        if size != int(entry.get("size", -1)):
+            raise BackupRestoreError("Backup object size verification failed: %s" % name)
+        if digest != entry.get("ciphertext_sha256"):
+            raise BackupRestoreError("Backup object checksum verification failed: %s" % name)
+        if not isinstance(entry.get("metadata"), dict):
+            raise BackupRestoreError("Manifest object metadata is invalid.")
+    if len(objects) != int(manifest.get("object_count", -1)):
+        raise BackupRestoreError("Manifest object count does not match its inventory.")
+    return backup_dir, manifest
+
+
+def _is_missing_object_error(exc):
+    return isinstance(exc, S3Error) and exc.code in ("NoSuchKey", "NoSuchObject", "NotFound")
+
+
+def restore_batch(location_path, backup_path, bucket, start_index, batch_size):
+    """Restore missing objects; skip identical objects; never intentionally overwrite conflicts."""
+    backup_dir, manifest = load_and_validate_manifest(location_path, backup_path)
+    entries = manifest["objects"]
+    client = object_storage._client()
+    restored = skipped = conflicts = processed = 0
+    end = min(len(entries), start_index + batch_size)
+
+    for entry in entries[start_index:end]:
+        name = entry["object_name"]
+        source = backup_dir / "objects" / name
+        size = int(entry["size"])
+        digest = entry["ciphertext_sha256"]
+        metadata = entry["metadata"]
+        content_type = entry.get("content_type") or "application/octet-stream"
+
+        try:
+            existing = client.stat_object(bucket, name)
+        except S3Error as exc:
+            if not _is_missing_object_error(exc):
+                raise
+            existing = None
+
+        if existing is not None:
+            existing_metadata = _metadata_from_stat(existing)
+            existing_size, existing_digest = _hash_remote_object(client, bucket, name)
+            same = (
+                existing_size == size
+                and existing_digest == digest
+                and _metadata_matches(existing_metadata, metadata)
+                and (getattr(existing, "content_type", None) or "application/octet-stream") == content_type
+            )
+            if same:
+                skipped += 1
+            else:
+                conflicts += 1
+            processed += 1
+            continue
+
+        # The operator must quiesce application writes for the restore window.
+        # MinIO SDK 7.2.20 does not expose a conditional create-only PUT.
+        with open(source, "rb") as stream:
+            client.put_object(
+                bucket,
+                name,
+                stream,
+                length=size,
+                content_type=content_type,
+                metadata=metadata,
+                part_size=10 * 1024 * 1024,
+                num_parallel_uploads=1,
+            )
+        restored_stat = client.stat_object(bucket, name)
+        actual_size, actual_digest = _hash_remote_object(client, bucket, name)
+        if (
+            actual_size != size
+            or actual_digest != digest
+            or not _metadata_matches(_metadata_from_stat(restored_stat), metadata)
+        ):
+            raise BackupRestoreError("Restored object verification failed: %s" % name)
+        restored += 1
+        processed += 1
+
+    return {
+        "next_index": end,
+        "processed": processed,
+        "restored": restored,
+        "skipped": skipped,
+        "conflicts": conflicts,
+        "done": end >= len(entries),
+        "total": len(entries),
+    }

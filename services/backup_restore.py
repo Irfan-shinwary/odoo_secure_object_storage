@@ -355,6 +355,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(manifest_temp, work_dir / "manifest.json")
+        shutil.rmtree(entries_dir)
         with open(work_dir / "COMPLETE", "x", encoding="ascii") as stream:
             stream.write(utc_now() + "\n")
             stream.flush()

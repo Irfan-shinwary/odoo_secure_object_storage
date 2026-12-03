@@ -4,7 +4,7 @@
     <menuitem id="menu_secure_storage_root"
               name="Secure Storage"
               sequence="50"
-              groups="odoo_secure_object_storage.group_secure_storage_migration_manager,odoo_secure_object_storage.group_secure_document_manager"/>
+              groups="odoo_secure_object_storage.group_secure_storage_migration_manager,odoo_secure_object_storage.group_secure_document_manager,odoo_secure_object_storage.group_secure_storage_backup_manager"/>
 
     <!-- Main module root menu -->
     <menuitem id="menu_secure_storage_migration"
@@ -22,3 +22,13 @@
 
 
 </odoo>
+    <menuitem id="menu_secure_storage_backup"
+              name="Backup Management"
+              sequence="3"
+              parent="menu_secure_storage_root"
+              groups="odoo_secure_object_storage.group_secure_storage_backup_manager"/>
+    <menuitem id="menu_secure_storage_restore"
+              name="Restore Management"
+              sequence="4"
+              parent="menu_secure_storage_root"
+              groups="odoo_secure_object_storage.group_secure_storage_backup_manager"/>

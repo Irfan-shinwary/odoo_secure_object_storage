@@ -211,7 +211,15 @@ def begin_backup(location_path, backup_uuid, bucket):
     location = validate_backup_location(location_path)
     work_dir = location / (".minio-backup-" + backup_uuid + ".partial")
     final_dir = location / ("minio-backup-" + backup_uuid)
-    if work_dir.exists() or final_dir.exists():
+    _reject_symlink_components(work_dir)
+    _reject_symlink_components(final_dir)
+    if os.path.lexists(str(work_dir)):
+        if not work_dir.is_dir() or not (work_dir / "manifest.header.json").is_file():
+            raise BackupRestoreError("An unsafe or incomplete backup work directory already exists.")
+        (work_dir / "objects").mkdir(mode=0o700, exist_ok=True)
+        (work_dir / "entries").mkdir(mode=0o700, exist_ok=True)
+        return str(work_dir), str(final_dir)
+    if os.path.lexists(str(final_dir)):
         raise BackupRestoreError("Backup destination already exists.")
     work_dir.mkdir(mode=0o700)
     (work_dir / "objects").mkdir(mode=0o700)
@@ -239,8 +247,6 @@ def begin_backup(location_path, backup_uuid, bucket):
         json.dump(header, stream, sort_keys=True)
         stream.flush()
         os.fsync(stream.fileno())
-        stream.flush()
-        os.fsync(stream.fileno())
     return str(work_dir), str(final_dir)
 
 
@@ -248,6 +254,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
                  batch_size, object_count, total_bytes):
     """Copy at most batch_size current objects; return updated checkpoint."""
     location = validate_backup_location(location_path)
+    _reject_symlink_components(Path(work_path))
     work_dir = Path(work_path).resolve(strict=True)
     if work_dir.parent != location or not work_dir.name.endswith(".partial"):
         raise BackupRestoreError("Backup working directory is outside its approved location.")
@@ -257,6 +264,10 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
     client = object_storage._client()
     entries_dir = work_dir / "entries"
     objects_dir = work_dir / "objects"
+    _reject_symlink_components(entries_dir)
+    _reject_symlink_components(objects_dir)
+    if not entries_dir.is_dir() or not objects_dir.is_dir():
+        raise BackupRestoreError("Backup working directories are missing or invalid.")
     iterator = client.list_objects(
         bucket,
         recursive=True,
@@ -373,9 +384,14 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
 
 def load_and_validate_manifest(location_path, backup_path, verify_files=True):
     backup_dir = _safe_backup_directory(location_path, backup_path)
-    if not (backup_dir / "COMPLETE").is_file():
-        raise BackupRestoreError("Backup is incomplete: COMPLETE marker is missing.")
+    complete_path = backup_dir / "COMPLETE"
     manifest_path = backup_dir / "manifest.json"
+    objects_dir = backup_dir / "objects"
+    _reject_symlink_components(complete_path)
+    _reject_symlink_components(manifest_path)
+    _reject_symlink_components(objects_dir)
+    if not complete_path.is_file():
+        raise BackupRestoreError("Backup is incomplete: COMPLETE marker is missing.")
     with open(manifest_path, "r", encoding="utf-8") as stream:
         manifest = json.load(stream)
     if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
@@ -397,6 +413,7 @@ def load_and_validate_manifest(location_path, backup_path, verify_files=True):
         if relative != "objects/" + name:
             raise BackupRestoreError("Manifest contains an unsafe backup file path.")
         file_path = backup_dir / "objects" / name
+        _reject_symlink_components(file_path)
         if file_path.is_symlink() or not file_path.is_file():
             raise BackupRestoreError("A manifest object file is missing or unsafe.")
         if verify_files:

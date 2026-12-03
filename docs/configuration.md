@@ -50,3 +50,36 @@ Odoo's configured image autoresizing pipeline still requires a complete image by
 The text search index is limited by `ODOO_SECURE_STORAGE_MAX_INDEX_BYTES` because Odoo persists `index_content` as a PostgreSQL text field. The attachment itself is always hashed and encrypted in full; this limit affects only search-index coverage, not stored document content or integrity verification.
 
 The regular ORM `ir.attachment.create({'raw': ...})`, `datas`, and `raw` APIs remain byte-oriented Odoo interfaces. This streaming optimization applies to the native HTTP upload route and the addon's explicit `_create_secure_attachment_from_stream()` service method; it does not make every third-party ORM upload caller streaming automatically.
+
+
+## Odoo-managed MinIO object backup and restore
+
+The addon provides object-level backup and restore jobs under Secure Storage. These jobs copy encrypted object bytes and MinIO user metadata; they do not decrypt or re-encrypt objects during backup or restore.
+
+Configure `ODOO_SECURE_STORAGE_BACKUP_ROOTS` in the Odoo server process environment. It is a list of existing, administrator-approved directories, separated by the operating system path separator. For example, on Windows:
+
+~~~powershell
+$env:ODOO_SECURE_STORAGE_BACKUP_ROOTS = "D:\OdooSecureStorageBackups"
+~~~
+
+On Linux, use a colon-separated list such as `/srv/odoo-backups:/mnt/secure-backup`. Create each root in advance and grant write/execute access only to the Odoo service account and authorized backup operators. Register a location in Secure Storage → Backup Management → Backup Locations; its path must be within an approved root. The destination is on the Odoo server, not the administrator's browser workstation. Prefer a separate disk or NAS from the MinIO data volume.
+
+### Manual and scheduled backups
+
+Create a backup record from Backup Records and select an approved location. A scheduled backup uses the default location configured in Backup Configuration. Scheduled execution is disabled by default. Choose daily or weekly scheduling, the server-local hour/minute, and a bounded object batch size. Odoo cron workers process one batch per run.
+
+A completed object-level backup contains a manifest, a COMPLETE marker, and one ciphertext file per object. The manifest includes object keys, object sizes, content types, user metadata and SHA-256 digests. It contains no MinIO credentials, Vault token, or plaintext DEKs.
+
+V1 captures the current visible object state only. It does not preserve historical MinIO object versions or delete-marker history. The source bucket's versioning status is recorded as informational metadata; this feature does not change bucket versioning configuration. The backup operation checks each object's ETag and size before/after reading, but a whole-bucket snapshot is not atomic if applications continue writing during inventory. For an application-consistent point-in-time backup, quiesce writes during the backup window or use an independently supported MinIO snapshot/replication mechanism.
+
+### Restore
+
+Create a draft under Restore Management → Restore Operations, select the registered backup location, and provide the full backup directory path. The path must be a direct child of the selected approved location. Review the maintenance warning and confirm that applications writing to the target bucket have been stopped/quiesced before queueing the restore.
+
+Restore preflight verifies the manifest and ciphertext SHA-256 values, then checks each object's wrapped DEK against the configured Vault Transit key and authenticates/decrypts the ODSDOC01 stream without writing plaintext to disk. Only after preflight completes does the restore worker begin uploading.
+
+For each object, the restore worker uploads an object missing from the target bucket; skips an existing object only when its ciphertext digest, size, metadata and content type match; reports an object with different existing content as a conflict and does not intentionally overwrite it; and verifies uploaded ciphertext and metadata after upload.
+
+**Concurrency limitation:** MinIO Python SDK 7.2.20 does not expose a conditional create-only PUT through the interface used here. An external writer racing between the existence check and upload could therefore create a conflict that the restore PUT supersedes. The database advisory lock serializes this addon's own backup and restore workers; it cannot lock out other applications or MinIO clients. A maintenance window that prevents all external writes to the target bucket is mandatory. Do not run a restore into an actively written bucket.
+
+A MinIO object backup is not a complete disaster-recovery set. PostgreSQL, Vault persistent storage and Transit key material, Odoo configuration and any remaining Odoo filestore data must also be backed up and restored. Follow the backup and recovery runbook.

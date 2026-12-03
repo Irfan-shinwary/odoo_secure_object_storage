@@ -121,14 +121,17 @@ class SecureStorageBackup(models.Model):
     requested_by = fields.Many2one("res.users", readonly=True, default=lambda self: self.env.user)
 
     def action_start(self):
+        if not self.env.user.has_group("odoo_secure_object_storage.group_secure_storage_backup_manager"):
+            raise UserError(_("You are not authorized to restart MinIO backups."))
         for record in self:
-            if record.state not in ("failed",):
+            if record.state != "failed":
                 raise UserError(_("Only failed backup jobs can be restarted. Create a new job for a new backup."))
+            # Keep the job UUID and work path. The worker reconciles durable
+            # checkpoint files against the database cursor before continuing.
             record.write({
-                "backup_uuid": uuid.uuid4().hex,
-                "state": "queued", "cursor": False, "work_path": False,
-                "backup_path": False, "object_count": 0, "total_bytes": 0,
-                "error_message": False, "completed_at": False,
+                "state": "queued",
+                "error_message": False,
+                "completed_at": False,
             })
         return True
 
@@ -169,7 +172,7 @@ class SecureStorageBackup(models.Model):
                         continue
                     self.env.cr.execute(
                         "SELECT pg_try_advisory_xact_lock(%s)",
-                        (0x4F444F4F,),
+                        (7419202603,),
                     )
                     lock_row = self.env.cr.fetchone()
                     if not lock_row or not lock_row[0]:

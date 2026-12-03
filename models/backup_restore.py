@@ -64,6 +64,7 @@ class SecureStorageBackupConfig(models.Model):
     )
     schedule_hour = fields.Integer(default=2, required=True)
     schedule_minute = fields.Integer(default=0, required=True)
+    last_scheduled_date = fields.Date(readonly=True)
     retention_count = fields.Integer(default=14, required=True)
     batch_size = fields.Integer(default=25, required=True)
 
@@ -189,6 +190,33 @@ class SecureStorageBackup(models.Model):
         return result
 
     @api.model
+    def cron_schedule_backup(self):
+        config = self.env["secure.storage.backup.config"].sudo().get_config()
+        if not config.enabled or not config.default_location_id or not config.default_location_id.active:
+            return False
+        now = fields.Datetime.context_timestamp(
+            config, fields.Datetime.now()
+        )
+        if now.hour != config.schedule_hour or now.minute < config.schedule_minute:
+            return False
+        today = fields.Date.context_today(config)
+        if config.schedule == "weekly" and now.weekday() != 0:
+            return False
+        if config.last_scheduled_date == today:
+            return False
+        active = self.sudo().search_count([("state", "in", ["queued", "running"])])
+        if active:
+            return False
+        self.sudo().create({
+            "name": _("Scheduled MinIO Backup %s") % today,
+            "backup_uuid": uuid.uuid4().hex,
+            "location_id": config.default_location_id.id,
+            "state": "queued",
+        })
+        config.write({"last_scheduled_date": today})
+        return True
+
+    @api.model
     def cron_process_backup(self):
         try:
             return self.sudo()._process_queued_batch()
@@ -215,10 +243,10 @@ class SecureStorageRestore(models.Model):
     )
     backup_path = fields.Char(required=True)
     state = fields.Selection(
-        [("queued", "Queued"), ("running", "Running"),
+        [("draft", "Draft"), ("queued", "Queued"), ("running", "Running"),
          ("done", "Completed"), ("failed", "Failed"),
          ("conflict", "Conflicts Found")],
-        default="queued", required=True, index=True, readonly=True,
+        default="draft", required=True, index=True, readonly=True,
     )
     next_index = fields.Integer(default=0, readonly=True)
     total_objects = fields.Integer(readonly=True)
@@ -236,8 +264,8 @@ class SecureStorageRestore(models.Model):
 
     def action_queue_restore(self):
         for record in self:
-            if record.state != "queued":
-                raise UserError(_("Only a newly created restore operation can be queued."))
+            if record.state != "draft":
+                raise UserError(_("Only a draft restore operation can be queued."))
             if not record.maintenance_confirmed:
                 raise UserError(_("Confirm the maintenance window before restoring."))
             try:

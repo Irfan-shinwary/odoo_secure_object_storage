@@ -166,6 +166,20 @@ class SecureStorageBackup(models.Model):
                 "backup_path": final_path,
                 "started_at": fields.Datetime.now(),
             })
+        if job.backup_path and os.path.isdir(job.backup_path):
+            try:
+                _, recovered_manifest = backup_restore.load_and_validate_manifest(
+                    job.location_id.path, job.backup_path
+                )
+                job.write({
+                    "state": "done",
+                    "object_count": recovered_manifest["object_count"],
+                    "total_bytes": recovered_manifest["total_bytes"],
+                    "completed_at": fields.Datetime.now(),
+                })
+                return {"done": True, "recovered": True}
+            except backup_restore.BackupRestoreError:
+                pass
         result = backup_restore.backup_batch(
             job.location_id.path,
             job.work_path,
@@ -193,6 +207,11 @@ class SecureStorageBackup(models.Model):
     @api.model
     def cron_schedule_backup(self):
         config = self.env["secure.storage.backup.config"].sudo().get_config()
+        self.env.cr.execute(
+            "SELECT id FROM secure_storage_backup_config WHERE id = %s FOR UPDATE",
+            (config.id,),
+        )
+        config.invalidate_recordset(["last_scheduled_date"])
         if not config.enabled or not config.default_location_id or not config.default_location_id.active:
             return False
         now = fields.Datetime.context_timestamp(

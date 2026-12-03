@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_secure_storage_backup_create_wizard" model="ir.ui.view">
+        <field name="name">secure.storage.backup.create.wizard.form</field>
+        <field name="model">secure.storage.backup.create.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Create MinIO Backup">
+                <sheet>
+                    <group>
+                        <field name="location_id" options="{'no_create': True}"/>
+                    </group>
+                    <div class="alert alert-info" role="alert">
+                        Select an approved directory on the Odoo server.
+                        The backup worker copies encrypted MinIO objects without
+                        decrypting or changing them.
+                    </div>
+                </sheet>
+                <footer>
+                    <button name="action_create_backup" string="Create Backup"
+                            type="object" class="btn-primary"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+    <record id="action_secure_storage_backup_create" model="ir.actions.act_window">
+        <field name="name">Create Manual Backup</field>
+        <field name="res_model">secure.storage.backup.create.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="view_id" ref="view_secure_storage_backup_create_wizard"/>
+        <field name="target">new</field>
+    </record>
+    <menuitem id="menu_secure_storage_backup_create" name="Create Manual Backup"
+              parent="menu_secure_storage_backup"
+              action="action_secure_storage_backup_create"
+              sequence="1"
+              groups="odoo_secure_object_storage.group_secure_storage_backup_manager"/>
+</odoo>

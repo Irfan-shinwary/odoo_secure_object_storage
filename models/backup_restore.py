@@ -1,0 +1,302 @@
+import logging
+import os
+import uuid
+
+from odoo import api, fields, models, _
+from odoo.exceptions import UserError, ValidationError
+
+from ..services import backup_restore
+
+
+_logger = logging.getLogger(__name__)
+
+
+class SecureStorageBackupLocation(models.Model):
+    _name = "secure.storage.backup.location"
+    _description = "Secure Storage Backup Location"
+    _order = "name"
+
+    name = fields.Char(required=True)
+    path = fields.Char(required=True)
+    active = fields.Boolean(default=True)
+
+    _sql_constraints = [
+        ("backup_location_path_unique", "unique(path)",
+         "A backup location with this path already exists."),
+    ]
+
+    @api.constrains("path")
+    def _check_path(self):
+        for record in self:
+            try:
+                backup_restore.validate_backup_location(
+                    record.path, require_write=True
+                )
+            except backup_restore.BackupRestoreError as exc:
+                raise ValidationError(str(exc)) from exc
+
+    def write(self, vals):
+        if "path" in vals:
+            for record in self:
+                if self.env["secure.storage.backup"].search_count([
+                    ("location_id", "=", record.id),
+                    ("state", "in", ["queued", "running"]),
+                ]) or self.env["secure.storage.restore"].search_count([
+                    ("location_id", "=", record.id),
+                    ("state", "in", ["queued", "running"]),
+                ]):
+                    raise UserError(_("A location used by an active operation cannot be changed."))
+        return super().write(vals)
+
+
+class SecureStorageBackupConfig(models.Model):
+    _name = "secure.storage.backup.config"
+    _description = "Secure Storage Backup Configuration"
+
+    name = fields.Char(default="MinIO Backup Configuration", required=True)
+    code = fields.Selection([("main", "Main")], default="main", required=True)
+    enabled = fields.Boolean(default=False)
+    default_location_id = fields.Many2one(
+        "secure.storage.backup.location", domain=[("active", "=", True)]
+    )
+    schedule = fields.Selection(
+        [("daily", "Daily"), ("weekly", "Weekly")], default="daily", required=True
+    )
+    schedule_hour = fields.Integer(default=2, required=True)
+    schedule_minute = fields.Integer(default=0, required=True)
+    retention_count = fields.Integer(default=14, required=True)
+    batch_size = fields.Integer(default=25, required=True)
+
+    _sql_constraints = [
+        ("backup_config_code_unique", "unique(code)",
+         "Only one backup configuration is allowed."),
+    ]
+
+    @api.model
+    def get_config(self):
+        record = self.sudo().search([("code", "=", "main")], limit=1)
+        if not record:
+            record = self.sudo().create({"name": "MinIO Backup Configuration"})
+        return record
+
+    @api.constrains("schedule_hour", "schedule_minute", "retention_count", "batch_size")
+    def _check_values(self):
+        for record in self:
+            if not 0 <= record.schedule_hour <= 23:
+                raise ValidationError(_("Schedule hour must be between 0 and 23."))
+            if not 0 <= record.schedule_minute <= 59:
+                raise ValidationError(_("Schedule minute must be between 0 and 59."))
+            if not 1 <= record.retention_count <= 365:
+                raise ValidationError(_("Retention count must be between 1 and 365."))
+            if not 1 <= record.batch_size <= 500:
+                raise ValidationError(_("Batch size must be between 1 and 500."))
+
+
+class SecureStorageBackup(models.Model):
+    _name = "secure.storage.backup"
+    _description = "MinIO Object Backup"
+    _order = "id desc"
+
+    name = fields.Char(required=True, readonly=True, default=lambda self: _("New Backup"))
+    backup_uuid = fields.Char(required=True, readonly=True, copy=False, index=True)
+    location_id = fields.Many2one(
+        "secure.storage.backup.location", required=True, ondelete="restrict"
+    )
+    state = fields.Selection(
+        [("queued", "Queued"), ("running", "Running"),
+         ("done", "Completed"), ("failed", "Failed")],
+        default="queued", required=True, index=True, readonly=True,
+    )
+    work_path = fields.Char(readonly=True)
+    backup_path = fields.Char(readonly=True)
+    cursor = fields.Char(readonly=True)
+    object_count = fields.Integer(readonly=True)
+    total_bytes = fields.Integer(readonly=True)
+    started_at = fields.Datetime(readonly=True)
+    completed_at = fields.Datetime(readonly=True)
+    error_message = fields.Text(readonly=True)
+    requested_by = fields.Many2one("res.users", readonly=True, default=lambda self: self.env.user)
+
+    def action_start(self):
+        for record in self:
+            if record.state not in ("failed",):
+                raise UserError(_("Only failed backup jobs can be restarted. Create a new job for a new backup."))
+            record.write({
+                "state": "queued", "cursor": False, "work_path": False,
+                "backup_path": False, "object_count": 0, "total_bytes": 0,
+                "error_message": False, "completed_at": False,
+            })
+        return True
+
+    @api.model
+    def action_create_manual(self, location_id):
+        location = self.env["secure.storage.backup.location"].browse(location_id).exists()
+        if not location or not location.active:
+            raise UserError(_("Select an active approved backup location."))
+        return self.create({
+            "name": _("MinIO Backup %s") % fields.Datetime.now(),
+            "backup_uuid": uuid.uuid4().hex,
+            "location_id": location.id,
+            "state": "queued",
+        })
+
+    @api.model
+    def _process_queued_batch(self):
+        # Serialize backup jobs across Odoo workers.
+        self.env.cr.execute("SELECT pg_try_advisory_xact_lock(%s)", (7419202601,))
+        if not self.env.cr.fetchone()[0]:
+            _logger.info("MinIO backup skipped: another backup worker holds the lock.")
+            return False
+
+        job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
+        if not job:
+            return False
+        config = self.env["secure.storage.backup.config"].sudo().get_config()
+        if job.state == "queued":
+            work_path, final_path = backup_restore.begin_backup(
+                job.location_id.path,
+                job.backup_uuid,
+                os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip(),
+            )
+            job.write({
+                "state": "running",
+                "work_path": work_path,
+                "backup_path": final_path,
+                "started_at": fields.Datetime.now(),
+            })
+        result = backup_restore.backup_batch(
+            job.location_id.path,
+            job.work_path,
+            job.backup_path,
+            os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip(),
+            job.cursor,
+            config.batch_size,
+            job.object_count,
+            job.total_bytes,
+        )
+        values = {
+            "cursor": result["cursor"],
+            "object_count": result["object_count"],
+            "total_bytes": result["total_bytes"],
+        }
+        if result["done"]:
+            values.update({
+                "state": "done",
+                "backup_path": result["final_path"],
+                "completed_at": fields.Datetime.now(),
+            })
+        job.write(values)
+        return result
+
+    @api.model
+    def cron_process_backup(self):
+        try:
+            return self.sudo()._process_queued_batch()
+        except Exception as exc:
+            job = self.sudo().search([("state", "=", "running")], order="id", limit=1)
+            if job:
+                job.write({
+                    "state": "failed",
+                    "error_message": _("Backup failed. Review the Odoo server log for details."),
+                    "completed_at": fields.Datetime.now(),
+                })
+            _logger.exception("MinIO object backup batch failed.")
+            return False
+
+
+class SecureStorageRestore(models.Model):
+    _name = "secure.storage.restore"
+    _description = "MinIO Object Restore"
+    _order = "id desc"
+
+    name = fields.Char(required=True, readonly=True, default=lambda self: _("New Restore"))
+    location_id = fields.Many2one(
+        "secure.storage.backup.location", required=True, ondelete="restrict"
+    )
+    backup_path = fields.Char(required=True)
+    state = fields.Selection(
+        [("queued", "Queued"), ("running", "Running"),
+         ("done", "Completed"), ("failed", "Failed"),
+         ("conflict", "Conflicts Found")],
+        default="queued", required=True, index=True, readonly=True,
+    )
+    next_index = fields.Integer(default=0, readonly=True)
+    total_objects = fields.Integer(readonly=True)
+    restored_count = fields.Integer(readonly=True)
+    skipped_count = fields.Integer(readonly=True)
+    conflict_count = fields.Integer(readonly=True)
+    started_at = fields.Datetime(readonly=True)
+    completed_at = fields.Datetime(readonly=True)
+    error_message = fields.Text(readonly=True)
+    requested_by = fields.Many2one("res.users", readonly=True, default=lambda self: self.env.user)
+    maintenance_confirmed = fields.Boolean(
+        required=True,
+        help="Confirm that application writes to the target bucket are quiesced for this restore window.",
+    )
+
+    def action_queue_restore(self):
+        for record in self:
+            if record.state != "queued":
+                raise UserError(_("Only a newly created restore operation can be queued."))
+            if not record.maintenance_confirmed:
+                raise UserError(_("Confirm the maintenance window before restoring."))
+            try:
+                _, manifest = backup_restore.load_and_validate_manifest(
+                    record.location_id.path, record.backup_path
+                )
+            except backup_restore.BackupRestoreError as exc:
+                raise UserError(str(exc)) from exc
+            record.write({
+                "total_objects": len(manifest["objects"]),
+                "state": "queued",
+            })
+        return True
+
+    @api.model
+    def _process_queued_batch(self):
+        # A different lock from backup; restore operations are serialized.
+        self.env.cr.execute("SELECT pg_try_advisory_xact_lock(%s)", (7419202602,))
+        if not self.env.cr.fetchone()[0]:
+            _logger.info("MinIO restore skipped: another restore worker holds the lock.")
+            return False
+        job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
+        if not job:
+            return False
+        if job.state == "queued":
+            job.write({"state": "running", "started_at": fields.Datetime.now()})
+        config = self.env["secure.storage.backup.config"].sudo().get_config()
+        result = backup_restore.restore_batch(
+            job.location_id.path,
+            job.backup_path,
+            os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip(),
+            job.next_index,
+            config.batch_size,
+        )
+        values = {
+            "next_index": result["next_index"],
+            "restored_count": job.restored_count + result["restored"],
+            "skipped_count": job.skipped_count + result["skipped"],
+            "conflict_count": job.conflict_count + result["conflicts"],
+        }
+        if result["done"]:
+            values.update({
+                "state": "conflict" if values["conflict_count"] else "done",
+                "completed_at": fields.Datetime.now(),
+            })
+        job.write(values)
+        return result
+
+    @api.model
+    def cron_process_restore(self):
+        try:
+            return self.sudo()._process_queued_batch()
+        except Exception:
+            job = self.sudo().search([("state", "=", "running")], order="id", limit=1)
+            if job:
+                job.write({
+                    "state": "failed",
+                    "error_message": _("Restore failed. Review the Odoo server log for details."),
+                    "completed_at": fields.Datetime.now(),
+                })
+            _logger.exception("MinIO object restore batch failed.")
+            return False

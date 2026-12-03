@@ -17,6 +17,8 @@
         "wizard/discovery_wizard.xml",
         "views/migration_views.xml",
         "views/secure_storage_config_views.xml",
+        "views/backup_restore_views.xml",
+        "data/backup_restore_cron.xml",
         "data/migration_cron.xml",
         "data/secure_attachment_cron.xml",
     ],

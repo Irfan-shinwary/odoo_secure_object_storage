@@ -31,5 +31,15 @@
             <field name="numbercall">-1</field>
             <field name="active" eval="True"/>
         </record>
+        <record id="ir_cron_secure_storage_backup_retention" model="ir.cron">
+            <field name="name">Secure Storage: Prune Expired MinIO Backups</field>
+            <field name="model_id" ref="model_secure_storage_backup"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_prune_backups()</field>
+            <field name="interval_number">1</field>
+            <field name="interval_type">days</field>
+            <field name="numbercall">-1</field>
+            <field name="active" eval="True"/>
+        </record>
     </data>
 </odoo>

@@ -99,7 +99,7 @@ class SecureStorageBackup(models.Model):
     _order = "id desc"
 
     name = fields.Char(required=True, readonly=True, default=lambda self: _("New Backup"))
-    backup_uuid = fields.Char(required=True, readonly=True, copy=False, index=True)
+    backup_uuid = fields.Char(required=True, readonly=True, copy=False, index=True, default=lambda self: uuid.uuid4().hex)
     location_id = fields.Many2one(
         "secure.storage.backup.location", required=True, ondelete="restrict"
     )
@@ -123,6 +123,7 @@ class SecureStorageBackup(models.Model):
             if record.state not in ("failed",):
                 raise UserError(_("Only failed backup jobs can be restarted. Create a new job for a new backup."))
             record.write({
+                "backup_uuid": uuid.uuid4().hex,
                 "state": "queued", "cursor": False, "work_path": False,
                 "backup_path": False, "object_count": 0, "total_bytes": 0,
                 "error_message": False, "completed_at": False,
@@ -144,9 +145,9 @@ class SecureStorageBackup(models.Model):
     @api.model
     def _process_queued_batch(self):
         # Serialize backup jobs across Odoo workers.
-        self.env.cr.execute("SELECT pg_try_advisory_xact_lock(%s)", (7419202601,))
+        self.env.cr.execute("SELECT pg_try_advisory_xact_lock(%s)", (7419202603,))
         if not self.env.cr.fetchone()[0]:
-            _logger.info("MinIO backup skipped: another backup worker holds the lock.")
+            _logger.info("MinIO storage operation skipped: another backup/restore worker holds the lock.")
             return False
 
         job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
@@ -221,7 +222,7 @@ class SecureStorageBackup(models.Model):
         try:
             return self.sudo()._process_queued_batch()
         except Exception as exc:
-            job = self.sudo().search([("state", "=", "running")], order="id", limit=1)
+            job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
             if job:
                 job.write({
                     "state": "failed",
@@ -283,9 +284,9 @@ class SecureStorageRestore(models.Model):
     @api.model
     def _process_queued_batch(self):
         # A different lock from backup; restore operations are serialized.
-        self.env.cr.execute("SELECT pg_try_advisory_xact_lock(%s)", (7419202602,))
+        self.env.cr.execute("SELECT pg_try_advisory_xact_lock(%s)", (7419202603,))
         if not self.env.cr.fetchone()[0]:
-            _logger.info("MinIO restore skipped: another restore worker holds the lock.")
+            _logger.info("MinIO storage operation skipped: another backup/restore worker holds the lock.")
             return False
         job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
         if not job:
@@ -319,7 +320,7 @@ class SecureStorageRestore(models.Model):
         try:
             return self.sudo()._process_queued_batch()
         except Exception:
-            job = self.sudo().search([("state", "=", "running")], order="id", limit=1)
+            job = self.sudo().search([("state", "in", ["queued", "running"])], order="id", limit=1)
             if job:
                 job.write({
                     "state": "failed",

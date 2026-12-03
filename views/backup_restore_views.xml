@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_secure_storage_backup_location_tree" model="ir.ui.view">
+        <field name="name">secure.storage.backup.location.tree</field>
+        <field name="model">secure.storage.backup.location</field>
+        <field name="arch" type="xml">
+            <tree>
+                <field name="name"/>
+                <field name="path"/>
+                <field name="active"/>
+            </tree>
+        </field>
+    </record>
+    <record id="view_secure_storage_backup_location_form" model="ir.ui.view">
+        <field name="name">secure.storage.backup.location.form</field>
+        <field name="model">secure.storage.backup.location</field>
+        <field name="arch" type="xml">
+            <form string="Approved Backup Location">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="path" placeholder="D:\OdooBackups\MinIO"/>
+                        <field name="active"/>
+                    </group>
+                    <div class="alert alert-info" role="alert">
+                        The directory must already exist on the Odoo server and must be
+                        beneath a root listed in ODOO_SECURE_STORAGE_BACKUP_ROOTS.
+                    </div>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_secure_storage_backup_config_form" model="ir.ui.view">
+        <field name="name">secure.storage.backup.config.form</field>
+        <field name="model">secure.storage.backup.config</field>
+        <field name="arch" type="xml">
+            <form string="MinIO Backup Configuration">
+                <sheet>
+                    <div class="oe_title"><h1>MinIO Backup Configuration</h1></div>
+                    <group>
+                        <group string="Automatic Backup">
+                            <field name="enabled"/>
+                            <field name="default_location_id"/>
+                            <field name="schedule"/>
+                            <field name="schedule_hour"/>
+                            <field name="schedule_minute"/>
+                        </group>
+                        <group string="Processing">
+                            <field name="batch_size"/>
+                            <field name="last_scheduled_date" readonly="1"/>
+                            <field name="retention_count"/>
+                        </group>
+                    </group>
+                    <div class="alert alert-warning" role="alert">
+                        V1 backs up the current object state only. Historical MinIO
+                        versions and delete-marker history are not retained. The
+                        retention setting is reserved; automated deletion is not enabled.
+                    </div>
+                    <div class="alert alert-info" role="alert">
+                        The scheduled backup runs in the Odoo server timezone.
+                        Configure the default location before enabling the schedule.
+                    </div>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_secure_storage_backup_tree" model="ir.ui.view">
+        <field name="name">secure.storage.backup.tree</field>
+        <field name="model">secure.storage.backup</field>
+        <field name="arch" type="xml">
+            <tree>
+                <field name="name"/>
+                <field name="location_id"/>
+                <field name="state" widget="badge"/>
+                <field name="object_count"/>
+                <field name="total_bytes"/>
+                <field name="started_at"/>
+                <field name="completed_at"/>
+            </tree>
+        </field>
+    </record>
+    <record id="view_secure_storage_backup_form" model="ir.ui.view">
+        <field name="name">secure.storage.backup.form</field>
+        <field name="model">secure.storage.backup</field>
+        <field name="arch" type="xml">
+            <form string="MinIO Backup">
+                <header>
+                    <field name="state" widget="statusbar" statusbar_visible="queued,running,done,failed"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="location_id"/>
+                            <field name="requested_by"/>
+                            <field name="backup_uuid"/>
+                        </group>
+                        <group>
+                            <field name="object_count"/>
+                            <field name="total_bytes"/>
+                            <field name="started_at"/>
+                            <field name="completed_at"/>
+                        </group>
+                    </group>
+                    <group string="Backup Files">
+                        <field name="backup_path"/>
+                    </group>
+                    <group string="Failure Details" invisible="not error_message">
+                        <field name="error_message" nolabel="1" readonly="1"/>
+                    </group>
+                    <div class="alert alert-info" role="alert">
+                        Backup processing is asynchronous. The scheduled worker
+                        processes a bounded batch each run.
+                    </div>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_secure_storage_restore_tree" model="ir.ui.view">
+        <field name="name">secure.storage.restore.tree</field>
+        <field name="model">secure.storage.restore</field>
+        <field name="arch" type="xml">
+            <tree>
+                <field name="name"/>
+                <field name="location_id"/>
+                <field name="state" widget="badge"/>
+                <field name="total_objects"/>
+                <field name="restored_count"/>
+                <field name="skipped_count"/>
+                <field name="conflict_count"/>
+                <field name="started_at"/>
+                <field name="completed_at"/>
+            </tree>
+        </field>
+    </record>
+    <record id="view_secure_storage_restore_form" model="ir.ui.view">
+        <field name="name">secure.storage.restore.form</field>
+        <field name="model">secure.storage.restore</field>
+        <field name="arch" type="xml">
+            <form string="MinIO Restore Operation">
+                <header>
+                    <button name="action_queue_restore" string="Validate and Queue Restore"
+                            type="object" class="btn-primary" invisible="state != 'draft'"/>
+                    <field name="state" widget="statusbar"
+                           statusbar_visible="draft,queued,running,done,conflict,failed"/>
+                </header>
+                <sheet>
+                    <div class="alert alert-danger" role="alert">
+                        Before queueing, stop or quiesce all applications that can write
+                        to the target MinIO bucket. The restore process never intentionally
+                        overwrites a detected conflict, but the MinIO SDK does not provide
+                        conditional create-only PUT semantics for this workflow.
+                    </div>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="location_id"/>
+                            <field name="backup_path"/>
+                            <field name="maintenance_confirmed"/>
+                        </group>
+                        <group>
+                            <field name="requested_by"/>
+                            <field name="total_objects"/>
+                            <field name="next_index"/>
+                            <field name="started_at"/>
+                            <field name="completed_at"/>
+                        </group>
+                    </group>
+                    <group string="Results">
+                        <field name="restored_count"/>
+                        <field name="skipped_count"/>
+                        <field name="conflict_count"/>
+                    </group>
+                    <group string="Failure Details" invisible="not error_message">
+                        <field name="error_message" nolabel="1" readonly="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_secure_storage_backup_locations" model="ir.actions.act_window">
+        <field name="name">Approved Backup Locations</field>
+        <field name="res_model">secure.storage.backup.location</field>
+        <field name="view_mode">tree,form</field>
+    </record>
+    <record id="action_secure_storage_backup_config" model="ir.actions.act_window">
+        <field name="name">Backup Configuration</field>
+        <field name="res_model">secure.storage.backup.config</field>
+        <field name="view_mode">form</field>
+        <field name="res_id" eval="False"/>
+    </record>
+    <record id="action_secure_storage_backups" model="ir.actions.act_window">
+        <field name="name">Backup Records</field>
+        <field name="res_model">secure.storage.backup</field>
+        <field name="view_mode">tree,form</field>
+    </record>
+    <record id="action_secure_storage_restores" model="ir.actions.act_window">
+        <field name="name">Restore Operations</field>
+        <field name="res_model">secure.storage.restore</field>
+        <field name="view_mode">tree,form</field>
+    </record>
+
+    <menuitem id="menu_secure_storage_backup_locations" name="Backup Locations"
+              parent="menu_secure_storage_backup" action="action_secure_storage_backup_locations"
+              sequence="1" groups="odoo_secure_object_storage.group_secure_storage_backup_manager"/>
+    <menuitem id="menu_secure_storage_backup_config" name="Backup Configuration"
+              parent="menu_secure_storage_backup" action="action_secure_storage_backup_config"
+              sequence="2" groups="odoo_secure_object_storage.group_secure_storage_backup_manager"/>
+    <menuitem id="menu_secure_storage_backup_records" name="Backup Records"
+              parent="menu_secure_storage_backup" action="action_secure_storage_backups"
+              sequence="3" groups="odoo_secure_object_storage.group_secure_storage_backup_manager"/>
+    <menuitem id="menu_secure_storage_restore_records" name="Restore Operations"
+              parent="menu_secure_storage_restore" action="action_secure_storage_restores"
+              sequence="1" groups="odoo_secure_object_storage.group_secure_storage_backup_manager"/>
+</odoo>

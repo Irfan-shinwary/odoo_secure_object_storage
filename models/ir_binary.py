@@ -51,6 +51,11 @@ class SecureTemporaryPathStream(Stream):
         """Attach temporary-file cleanup to the HTTP response lifecycle."""
         try:
             response = super().get_response(*args, **kwargs)
+
+            # Ensure Werkzeug invokes Response.close() when the WSGI
+            # response iterable closes, even for file-backed streams.
+            response.direct_passthrough = False
+
             response.call_on_close(self.cleanup)
             return response
         except Exception:

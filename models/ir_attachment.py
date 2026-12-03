@@ -6,6 +6,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 import time
+import tempfile
 
 from minio import Minio
 from odoo import api, models
@@ -99,6 +100,336 @@ def _read_exact(stream, size):
 class IrAttachment(models.Model):
     _inherit = "ir.attachment"
 
+
+
+
+    @api.model
+    def _stream_index_content(self, source, mimetype):
+        """Build Odoo-compatible index content without loading the file at once."""
+        if not mimetype:
+            return False
+
+        index_type = mimetype.split("/", 1)[0]
+        if index_type != "text":
+            return index_type
+
+        # Odoo stores index_content as a PostgreSQL text value. Keep this
+        # secondary metadata bounded independently from the document size.
+        try:
+            max_index_bytes = max(
+                0,
+                int(os.getenv("ODOO_SECURE_STORAGE_MAX_INDEX_BYTES", "1048576")),
+            )
+        except ValueError:
+            max_index_bytes = 1048576
+
+        source.seek(0)
+        pending = b""
+        indexed_runs = []
+        indexed_bytes = 0
+
+        while indexed_bytes < max_index_bytes:
+            chunk = source.read(min(
+                streaming_encryption.CHUNK_SIZE,
+                max_index_bytes - indexed_bytes,
+            ))
+            if not chunk:
+                break
+            indexed_bytes += len(chunk)
+
+            data = pending + chunk
+            trailing = re.search(rb"[\x20-\x7E]+$", data)
+
+            if trailing:
+                stable_data = data[:trailing.start()]
+                pending = trailing.group(0)
+            else:
+                stable_data = data
+                pending = b""
+
+            indexed_runs.extend(
+                re.findall(rb"[\x20-\x7E]{4,}", stable_data)
+            )
+
+        if len(pending) >= 4:
+            indexed_runs.append(pending)
+
+        source.seek(0)
+        return b"\n".join(indexed_runs).decode("ascii")
+
+    @api.model
+    def _create_secure_attachment_from_stream(
+        self,
+        filename,
+        source,
+        res_model=False,
+        res_id=0,
+        mimetype=None,
+    ):
+        """Create an Odoo attachment from a seekable stream using bounded memory.
+
+        Odoo's standard create(raw=...) API requires the entire file as bytes.
+        This method creates the normal attachment record first, then stores
+        authenticated encrypted content in MinIO and writes Odoo's internal
+        storage metadata using the base ORM write implementation.
+        """
+        if not _storage_enabled():
+            raise UserError(
+                "Secure attachment streaming is not enabled."
+            )
+
+        if not filename or not hasattr(source, "read"):
+            raise UserError("A valid filename and binary stream are required.")
+
+        temporary_source = None
+        attachment = self.browse()
+        object_key = None
+        upload_attempted = False
+        cleanup_state = {"required": False}
+
+        try:
+            # Werkzeug normally provides a seekable SpooledTemporaryFile.
+            # Copy non-seekable sources to a disk-backed temporary file.
+            try:
+                source.seek(0)
+                source.tell()
+            except (AttributeError, OSError, ValueError):
+                temporary_source = tempfile.TemporaryFile(mode="w+b")
+                while True:
+                    chunk = source.read(streaming_encryption.CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    temporary_source.write(chunk)
+                temporary_source.seek(0)
+                source = temporary_source
+
+            # First bounded pass: calculate both Odoo's SHA-1 checksum and
+            # the SHA-256 digest authenticated by the ODSDOC01 format.
+            sha1 = hashlib.sha1()
+            sha256 = hashlib.sha256()
+            plaintext_size = 0
+            head = b""
+
+            source.seek(0)
+            while True:
+                chunk = source.read(streaming_encryption.CHUNK_SIZE)
+                if not chunk:
+                    break
+
+                if len(head) < 2048:
+                    head += chunk[:2048 - len(head)]
+
+                sha1.update(chunk)
+                sha256.update(chunk)
+                plaintext_size += len(chunk)
+
+            source.seek(0)
+
+            # Do not trust the multipart Content-Type supplied by the
+            # browser. Match Odoo's native policy: infer from the filename,
+            # then inspect the file header when the extension is unknown.
+            supplied_mimetype = self._compute_mimetype({
+                "name": filename,
+                "raw": head,
+            })
+
+            # Keep Odoo's XML/plain-text MIME policy. No binary payload is
+            # passed through _check_contents, so it cannot materialize data.
+            checked_values = self._check_contents({
+                "name": filename,
+                "mimetype": supplied_mimetype,
+            })
+            final_mimetype = checked_values["mimetype"]
+
+            # Odoo's configured image autoresizer uses PIL on a complete
+            # byte string. Retain that exact native behavior for configured
+            # resizable image formats; all other files remain disk-streamed.
+            if not self.env.context.get("image_no_postprocess"):
+                ICP = self.env["ir.config_parameter"].sudo().get_param
+                resize_types = {
+                    item.strip().lower()
+                    for item in ICP(
+                        "base.image_autoresize_extensions",
+                        "png,jpeg,bmp,tiff",
+                    ).split(",")
+                    if item.strip()
+                }
+                image_type = final_mimetype.partition("/")[2]
+                max_resolution = ICP(
+                    "base.image_autoresize_max_px",
+                    "1920x1920",
+                )
+                if (
+                    final_mimetype.startswith("image/")
+                    and image_type in resize_types
+                    and str(max_resolution).lower() not in {
+                        "0", "false", "no", "off", ""
+                    }
+                ):
+                    source.seek(0)
+                    image_data = source.read()
+                    return self.create({
+                        "name": filename,
+                        "type": "binary",
+                        "mimetype": final_mimetype,
+                        "res_model": res_model or False,
+                        "res_id": int(res_id or 0),
+                        "raw": image_data,
+                    })
+
+            index_content = self._stream_index_content(
+                source,
+                final_mimetype,
+            )
+
+            # Match Odoo's empty-file behavior: no external object is created.
+            attachment = self.create({
+                "name": filename,
+                "type": "binary",
+                "mimetype": final_mimetype,
+                "res_model": res_model or False,
+                "res_id": int(res_id or 0),
+            })
+
+            if plaintext_size == 0:
+                return attachment
+
+            bucket = os.getenv(
+                "ODOO_SECURE_MINIO_BUCKET", ""
+            ).strip()
+            if not bucket:
+                raise UserError("Secure storage bucket is not configured.")
+
+            object_key = uuid.uuid4().hex
+
+            # A new random DEK is generated and wrapped for every attachment.
+            data_key = key_provider.generate_data_key()[0]
+            wrapped_key = key_provider.wrap_data_key(data_key)
+            plaintext_sha256 = sha256.hexdigest()
+
+            encrypted_stream = streaming_encryption.encrypt_stream(
+                source=source,
+                key=data_key,
+                document_id=object_key,
+                plaintext_size=plaintext_size,
+                plaintext_sha256=plaintext_sha256,
+            )
+
+            # Register rollback cleanup before attempting MinIO upload.
+            # MinIO may create an object and then raise an exception.
+            def cleanup_after_rollback(
+                name=object_key,
+                state=cleanup_state,
+            ):
+                if not state["required"]:
+                    return
+
+                try:
+                    object_storage.remove_object(name)
+                except Exception:
+                    # Never raise from a rollback callback. Odoo's callback
+                    # queue stops at the first raised exception.
+                    _logger.exception(
+                        "Failed to clean up rolled-back streamed attachment %s",
+                        name,
+                    )
+                else:
+                    state["required"] = False
+
+            upload_attempted = True
+            cleanup_state["required"] = True
+            self.env.cr.postrollback.add(cleanup_after_rollback)
+
+            object_storage.put_encrypted_stream(
+                stream=object_storage.IteratorReader(encrypted_stream),
+                plaintext_size=plaintext_size,
+                chunk_size=streaming_encryption.CHUNK_SIZE,
+                object_name=object_key,
+                metadata={
+                    "storage-format": "odoo-vault-aesgcm-stream-v1",
+                    "wrapped-key": wrapped_key,
+                    "plaintext-size": str(plaintext_size),
+                    "plaintext-sha256": plaintext_sha256,
+                },
+            )
+
+            store_fname = f"{_PREFIX}{bucket}/{object_key}"
+            internal_values = {
+                "file_size": plaintext_size,
+                "checksum": sha1.hexdigest(),
+                "index_content": index_content,
+                "store_fname": store_fname,
+                "db_datas": False,
+            }
+
+            # Bypass ir.attachment.write's deliberate removal of computed
+            # storage fields. This is the same internal pattern Odoo uses
+            # in _set_attachment_data() when calling super(Base, record).
+            # Call the generic ORM write implementation directly.
+            models.Model.write(
+                attachment.sudo(),
+                internal_values,
+            )
+            attachment.invalidate_recordset([
+                "file_size", "checksum", "index_content",
+                "store_fname", "db_datas", "raw", "datas",
+            ])
+
+            _logger.info(
+                "SECURE_STREAM_UPLOAD_PERFORMANCE "
+                "status=SUCCESS object=%s size_bytes=%s chunks=%s",
+                object_key,
+                plaintext_size,
+                max(
+                    1,
+                    (plaintext_size + streaming_encryption.CHUNK_SIZE - 1)
+                    // streaming_encryption.CHUNK_SIZE,
+                ),
+            )
+            return attachment
+
+        except Exception:
+            cleanup_error = None
+
+            # Attempt immediate cleanup even when MinIO raises after a
+            # partial upload. A failure must escape the HTTP controller's
+            # normal error conversion and abort the database transaction.
+            if upload_attempted and object_key:
+                try:
+                    object_storage.remove_object(object_key)
+                except Exception as error:
+                    cleanup_error = error
+                    _logger.exception(
+                        "Failed to clean up streamed attachment object %s",
+                        object_key,
+                    )
+                else:
+                    cleanup_state["required"] = False
+
+            # A failed ORM unlink must also abort the request. PostgreSQL
+            # rollback will remove the incomplete attachment record.
+            if attachment:
+                try:
+                    if attachment.exists():
+                        attachment.sudo().unlink()
+                except Exception as error:
+                    if cleanup_error is None:
+                        cleanup_error = error
+
+                    _logger.exception(
+                        "Failed to remove incomplete streamed attachment record."
+                    )
+
+            if cleanup_error is not None:
+                raise object_storage.ObjectStorageCleanupError(
+                    "Failed to clean up an incomplete secure attachment upload."
+                ) from cleanup_error
+
+            raise
+
+        finally:
+            if temporary_source is not None:
+                temporary_source.close()
 
 
     @api.model

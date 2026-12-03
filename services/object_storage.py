@@ -14,6 +14,10 @@ class ObjectStorageError(Exception):
     pass
 
 
+class ObjectStorageCleanupError(ObjectStorageError):
+    """Raised when failed-upload cleanup cannot be confirmed."""
+
+
 def _client():
     """Create a MinIO client using the configured credentials."""
 

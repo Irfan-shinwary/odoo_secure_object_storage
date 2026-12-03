@@ -160,6 +160,20 @@ class SecureStorageBackup(models.Model):
             ], order="completed_at desc, id desc")
             for job in completed[config.retention_count:]:
                 try:
+                    # A restore draft or active operation pins its source backup.
+                    pinned = self.env["secure.storage.restore"].sudo().search_count([
+                        ("backup_path", "=", job.backup_path),
+                        ("state", "in", ["draft", "queued", "running"]),
+                    ])
+                    if pinned:
+                        continue
+                    self.env.cr.execute(
+                        "SELECT pg_try_advisory_xact_lock(%s)",
+                        (0x4F444F4F,),
+                    )
+                    lock_row = self.env.cr.fetchone()
+                    if not lock_row or not lock_row[0]:
+                        return False
                     root = backup_restore.validate_backup_location(location.path)
                     candidate = Path(job.backup_path)
                     if candidate.is_symlink():

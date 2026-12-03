@@ -268,6 +268,35 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
     _reject_symlink_components(objects_dir)
     if not entries_dir.is_dir() or not objects_dir.is_dir():
         raise BackupRestoreError("Backup working directories are missing or invalid.")
+
+    # Reconcile durable files with the last committed database checkpoint.
+    # A worker can write files successfully and then lose its DB transaction.
+    durable_names = []
+    durable_bytes = 0
+    for entry_file in sorted(entries_dir.glob("*.json")):
+        if entry_file.is_symlink():
+            raise BackupRestoreError("Backup checkpoint contains a symbolic link.")
+        with open(entry_file, "r", encoding="utf-8") as stream:
+            saved_entry = json.load(stream)
+        saved_name = saved_entry.get("object_name")
+        if not isinstance(saved_name, str) or not OBJECT_KEY_RE.fullmatch(saved_name):
+            raise BackupRestoreError("Backup checkpoint contains an invalid object key.")
+        payload_file = objects_dir / saved_name
+        _reject_symlink_components(payload_file)
+        if not payload_file.is_file():
+            raise BackupRestoreError("A checkpointed ciphertext file is missing.")
+        payload_size, payload_digest = _hash_file(payload_file)
+        if payload_size != int(saved_entry.get("size", -1)) or payload_digest != saved_entry.get("ciphertext_sha256"):
+            raise BackupRestoreError("A checkpointed ciphertext file failed integrity verification.")
+        durable_names.append(saved_name)
+        durable_bytes += payload_size
+    if len(durable_names) > object_count:
+        object_count = len(durable_names)
+        total_bytes = durable_bytes
+    elif len(durable_names) == object_count and durable_bytes != total_bytes:
+        raise BackupRestoreError("Backup database checkpoint byte total is inconsistent.")
+    if durable_names:
+        cursor = max(durable_names)
     iterator = client.list_objects(
         bucket,
         recursive=True,

@@ -2,6 +2,23 @@
 
 A successful backup job is not proof of recoverability. This runbook defines a repeatable restore drill. Execute it in an isolated recovery environment using non-production access credentials. Never overwrite production during a drill.
 
+## Odoo-managed MinIO object backup (feature branch)
+
+The addon includes an object-level backup workflow for the current configured MinIO bucket. It copies encrypted object payloads and their user metadata without decrypting or re-encrypting them. Backup sets contain a JSON manifest, per-object ciphertext SHA-256 values, and a `COMPLETE` marker. A set without the marker is not eligible for restore.
+
+Before enabling this feature:
+
+1. Set `ODOO_SECURE_STORAGE_BACKUP_ROOTS` in the Odoo service environment to one or more absolute, pre-created server-side directories. On Windows, separate multiple roots with the platform path separator (semicolon).
+2. Ensure the Odoo service account can create, read and delete files only where required. Prefer a separate disk or NAS from the MinIO data volume.
+3. Register a child directory beneath an approved root in **Secure Storage → Backup Management → Backup Locations**.
+4. Configure the default location, schedule, batch size and retention count. Automatic scheduling is disabled by default.
+5. Quiesce writes to the source bucket during a backup window. MinIO object listing is not a point-in-time snapshot; writes and deletes during inventory can otherwise result in a mixed-time backup.
+6. Restore only during a controlled maintenance window. Stop all writers to the target bucket. The restore workflow verifies the backup files and Vault Transit key compatibility, restores missing objects, skips objects that match, and reports conflicts without intentionally overwriting them.
+
+The current feature implementation captures current object state only. It does not preserve historical object versions or delete-marker history. The MinIO SDK path used by this feature does not expose conditional create-only PUT semantics; maintenance confirmation and application quiescence are therefore required to reduce restore races. This is not equivalent to a storage-enforced compare-and-swap guarantee.
+
+This object-level backup is not a complete disaster-recovery set. PostgreSQL, Vault Transit key material and Odoo configuration still require separate consistent backups as described above. Treat the feature branch as experimental until its tests and isolated Odoo/MinIO/Vault integration validation have passed.
+
 ## Recovery set
 
 A recoverable set must include all of the following, captured within an agreed consistency window:

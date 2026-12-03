@@ -29,6 +29,16 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _reject_symlink_components(path):
+    """Reject symlinks in every existing path component, including dangling links."""
+    candidate = Path(os.path.abspath(str(path)))
+    current = Path(candidate.anchor)
+    for part in candidate.parts[1:]:
+        current = current / part
+        if os.path.islink(str(current)):
+            raise BackupRestoreError("Backup paths cannot contain symbolic links.")
+
+
 def _approved_roots():
     raw = os.getenv("ODOO_SECURE_STORAGE_BACKUP_ROOTS", "").strip()
     if not raw:
@@ -40,6 +50,7 @@ def _approved_roots():
     for item in raw.split(os.pathsep):
         item = item.strip()
         if item:
+            _reject_symlink_components(Path(item).expanduser())
             root = Path(item).expanduser().resolve(strict=True)
             if not root.is_dir() or root.is_symlink():
                 raise BackupRestoreError("An approved backup root is invalid.")
@@ -54,12 +65,7 @@ def validate_backup_location(path, require_write=True):
     candidate = Path(path).expanduser()
     if not candidate.is_absolute():
         raise BackupRestoreError("Backup location must be an absolute path.")
-    lexical = candidate.absolute()
-    current = Path(lexical.anchor)
-    for part in lexical.parts[1:]:
-        current = current / part
-        if current.exists() and current.is_symlink():
-            raise BackupRestoreError("Backup location cannot contain symbolic links.")
+    _reject_symlink_components(candidate)
     resolved = candidate.resolve(strict=True)
     if not resolved.is_dir():
         raise BackupRestoreError("Backup location must be an existing directory.")
@@ -92,8 +98,7 @@ def validate_backup_location(path, require_write=True):
 def _safe_backup_directory(location_path, backup_path):
     root = validate_backup_location(location_path, require_write=False)
     raw_candidate = Path(backup_path)
-    if raw_candidate.is_symlink():
-        raise BackupRestoreError("Backup directory cannot be a symbolic link.")
+    _reject_symlink_components(raw_candidate)
     candidate = raw_candidate.resolve(strict=True)
     if candidate.is_symlink() or candidate.parent != root:
         raise BackupRestoreError("Backup directory is not a direct child of its approved location.")
@@ -254,7 +259,7 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
         recursive=True,
         start_after=cursor or None,
         include_user_meta=True,
-        include_version=True,
+        include_version=False,
     )
 
     processed = 0
@@ -265,10 +270,6 @@ def backup_batch(location_path, work_path, final_path, bucket, cursor,
     for listed in iterator:
         exhausted = False
         name = listed.object_name
-        if getattr(listed, "is_latest", None) is False:
-            continue
-        if getattr(listed, "is_delete_marker", False):
-            continue
         if not name or not OBJECT_KEY_RE.fullmatch(name):
             raise BackupRestoreError(
                 "Unexpected MinIO object key encountered; backup stopped."

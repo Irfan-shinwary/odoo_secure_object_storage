@@ -627,3 +627,220 @@ class TestSecureAttachmentWorkflows(TransactionCase):
             self.fake_minio.metadata,
             "The secure object metadata was not deleted.",
         )
+
+
+    def test_vault_wrap_failure_does_not_create_an_object(self):
+        """A Vault outage before upload must fail closed without MinIO writes."""
+        with patch.object(
+            key_provider,
+            "wrap_data_key",
+            side_effect=ConnectionError("Vault is unavailable."),
+        ):
+            with self.assertRaises(ConnectionError):
+                self._create_attachment(
+                    b"payload must not be stored without a wrapped DEK",
+                    "vault-wrap-failure.txt",
+                )
+
+        self.assertFalse(
+            self.fake_minio.objects,
+            "MinIO must not receive an object when DEK wrapping fails.",
+        )
+
+    def test_partial_minio_upload_is_cleaned_up_after_failure(self):
+        """A failed upload must remove any object that may have been created."""
+        def fail_after_partial_write(
+            stream,
+            plaintext_size,
+            chunk_size,
+            object_name=None,
+            metadata=None,
+        ):
+            self.fake_minio.objects[object_name] = b"partial-ciphertext"
+            self.fake_minio.metadata[object_name] = dict(metadata or {})
+            raise ConnectionError("Simulated MinIO connection interruption.")
+
+        with patch.object(
+            object_storage,
+            "put_encrypted_stream",
+            side_effect=fail_after_partial_write,
+        ):
+            with self.assertRaises(ConnectionError):
+                self._create_attachment(
+                    b"payload for interrupted upload",
+                    "partial-upload-failure.txt",
+                )
+
+        self.assertFalse(
+            self.fake_minio.objects,
+            "A partial encrypted object was left behind after upload failure.",
+        )
+        self.assertFalse(
+            self.fake_minio.metadata,
+            "Metadata for a partial encrypted object was left behind.",
+        )
+
+    def test_minio_service_recovery_restores_attachment_reads(self):
+        """An outage must fail closed, and reads must work after recovery."""
+        original = b"Attachment must remain readable after MinIO recovery."
+        attachment = self._create_attachment(
+            original,
+            "minio-recovery.txt",
+        )
+
+        with patch.object(
+            object_storage,
+            "get_object",
+            side_effect=ConnectionError("Simulated MinIO outage."),
+        ):
+            attachment.invalidate_recordset(["datas"])
+            with self.assertRaises(UserError):
+                _ = attachment.datas
+
+        attachment.invalidate_recordset(["datas"])
+        self.assertEqual(
+            self._read_attachment_content(attachment),
+            original,
+            "Attachment did not become readable after MinIO recovered.",
+        )
+
+    def test_vault_service_recovery_restores_attachment_reads(self):
+        """A sealed/unavailable Vault must fail closed, then recover cleanly."""
+        original = b"Attachment must remain readable after Vault recovery."
+        attachment = self._create_attachment(
+            original,
+            "vault-recovery.txt",
+        )
+
+        with patch.object(
+            key_provider,
+            "unwrap_data_key",
+            side_effect=ConnectionError("Simulated Vault outage or sealed state."),
+        ):
+            attachment.invalidate_recordset(["datas"])
+            with self.assertRaises(UserError):
+                _ = attachment.datas
+
+        attachment.invalidate_recordset(["datas"])
+        self.assertEqual(
+            self._read_attachment_content(attachment),
+            original,
+            "Attachment did not become readable after Vault recovered.",
+        )
+
+    def test_streamed_upload_partial_minio_failure_is_cleaned_up(self):
+        """A partial MinIO write must be removed after streamed upload failure."""
+        before_ids = set(
+            self.env["ir.attachment"].search([]).ids
+        )
+
+        def fail_after_partial_write(
+            stream,
+            plaintext_size,
+            chunk_size,
+            object_name=None,
+            metadata=None,
+        ):
+            self.fake_minio.objects[object_name] = b"partial-ciphertext"
+            self.fake_minio.metadata[object_name] = dict(metadata or {})
+            raise ConnectionError(
+                "Simulated streamed MinIO connection interruption."
+            )
+
+        with patch.object(
+            object_storage,
+            "put_encrypted_stream",
+            side_effect=fail_after_partial_write,
+        ):
+            with self.assertRaises(ConnectionError):
+                self.env["ir.attachment"]._create_secure_attachment_from_stream(
+                    filename="partial-stream-upload.txt",
+                    source=io.BytesIO(b"payload for interrupted streamed upload"),
+                    mimetype="application/octet-stream",
+                )
+
+        after_ids = set(
+            self.env["ir.attachment"].search([]).ids
+        )
+
+        self.assertEqual(
+            after_ids,
+            before_ids,
+            "A failed streamed upload left an incomplete attachment record.",
+        )
+        self.assertFalse(
+            self.fake_minio.objects,
+            "A partial streamed ciphertext object was not removed.",
+        )
+        self.assertFalse(
+            self.fake_minio.metadata,
+            "Metadata for a partial streamed object was not removed.",
+        )
+
+    def test_streamed_upload_uses_bounded_reads_and_round_trips(self):
+        """The streaming entry point must not request the whole file at once."""
+        payload = os.urandom(5 * 1024 * 1024 + 321)
+
+        class TrackingStream(io.BytesIO):
+            def __init__(self, value):
+                super().__init__(value)
+                self.max_requested = 0
+
+            def read(self, size=-1):
+                if size is not None and size >= 0:
+                    self.max_requested = max(self.max_requested, size)
+                else:
+                    self.max_requested = float("inf")
+                return super().read(size)
+
+        source = TrackingStream(payload)
+
+        attachment = self.env["ir.attachment"]._create_secure_attachment_from_stream(
+            filename="streamed-large.bin",
+            source=source,
+            mimetype="application/octet-stream",
+        )
+
+        self.assertTrue(attachment.store_fname.startswith("secure-minio://"))
+        self.assertEqual(attachment.file_size, len(payload))
+        self.assertLessEqual(
+            source.max_requested,
+            streaming_encryption.CHUNK_SIZE,
+            "Upload path requested an unbounded read from the source stream.",
+        )
+        self.assertEqual(self._read_attachment_content(attachment), payload)
+
+    def test_streamed_upload_empty_file_keeps_native_empty_storage_behavior(self):
+        source = io.BytesIO(b"")
+
+        attachment = self.env["ir.attachment"]._create_secure_attachment_from_stream(
+            filename="streamed-empty.bin",
+            source=source,
+            mimetype="application/octet-stream",
+        )
+
+        self.assertFalse(attachment.store_fname)
+        self.assertEqual(attachment.file_size, 0)
+        self.assertEqual(len(self.fake_minio.objects), 0)
+
+    def test_streamed_upload_registers_rollback_cleanup(self):
+        source = io.BytesIO(b"streamed rollback payload")
+
+        postrollback = self.env.cr.postrollback
+        callbacks_class = type(postrollback)
+
+        with patch.object(callbacks_class, "add", autospec=True) as mock_add:
+            attachment = self.env["ir.attachment"]._create_secure_attachment_from_stream(
+                filename="streamed-rollback.txt",
+                source=source,
+                mimetype="application/octet-stream",
+            )
+
+        mock_add.assert_called_once()
+        callback = mock_add.call_args[0][1]
+        object_key = attachment.store_fname.rsplit("/", 1)[-1]
+
+        self.assertIn(object_key, self.fake_minio.objects)
+        callback()
+        self.assertNotIn(object_key, self.fake_minio.objects)
+        self.assertNotIn(object_key, self.fake_minio.metadata)

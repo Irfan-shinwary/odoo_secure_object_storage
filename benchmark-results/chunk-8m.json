@@ -1,0 +1,199 @@
+{
+  "benchmark": "odoo_secure_object_storage_streaming_crypto",
+  "generated_at_utc": "2026-11-28T06:37:49.415160+00:00",
+  "python": "3.10.11 (tags/v3.10.11:7d4cc5a, Apr  5 2023, 00:38:17) [MSC v.1929 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "cpu_count": 22,
+  "chunk_size_bytes": 8388608,
+  "iterations": 3,
+  "scope": "AES-GCM streaming engine only; excludes Odoo, PostgreSQL, MinIO and Vault.",
+  "all_integrity_checks_passed": true,
+  "summaries": [
+    {
+      "size_mib": 1,
+      "runs": 3,
+      "encryption_mib_per_second_median": 127.843,
+      "decryption_mib_per_second_median": 115.532,
+      "max_python_peak_bytes": 3172215
+    },
+    {
+      "size_mib": 16,
+      "runs": 3,
+      "encryption_mib_per_second_median": 359.677,
+      "decryption_mib_per_second_median": 324.932,
+      "max_python_peak_bytes": 41961479
+    },
+    {
+      "size_mib": 64,
+      "runs": 3,
+      "encryption_mib_per_second_median": 461.256,
+      "decryption_mib_per_second_median": 368.265,
+      "max_python_peak_bytes": 41961527
+    },
+    {
+      "size_mib": 256,
+      "runs": 3,
+      "encryption_mib_per_second_median": 473.177,
+      "decryption_mib_per_second_median": 395.278,
+      "max_python_peak_bytes": 41961752
+    }
+  ],
+  "results": [
+    {
+      "size_bytes": 1048576,
+      "iteration": 1,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 1048660,
+      "encryption_seconds": 0.010186,
+      "decryption_seconds": 0.008574,
+      "encryption_mib_per_second": 98.178,
+      "decryption_mib_per_second": 116.636,
+      "encryption_python_peak_bytes": 3172215,
+      "decryption_python_peak_bytes": 3166522,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 1048576,
+      "iteration": 2,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 1048660,
+      "encryption_seconds": 0.007822,
+      "decryption_seconds": 0.011648,
+      "encryption_mib_per_second": 127.843,
+      "decryption_mib_per_second": 85.85,
+      "encryption_python_peak_bytes": 3163960,
+      "decryption_python_peak_bytes": 3164194,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 1048576,
+      "iteration": 3,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 1048660,
+      "encryption_seconds": 0.007316,
+      "decryption_seconds": 0.008656,
+      "encryption_mib_per_second": 136.679,
+      "decryption_mib_per_second": 115.532,
+      "encryption_python_peak_bytes": 3163960,
+      "decryption_python_peak_bytes": 3164194,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 16777216,
+      "iteration": 1,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 16777332,
+      "encryption_seconds": 0.037648,
+      "decryption_seconds": 0.047448,
+      "encryption_mib_per_second": 424.988,
+      "decryption_mib_per_second": 337.209,
+      "encryption_python_peak_bytes": 41961132,
+      "decryption_python_peak_bytes": 41961479,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 16777216,
+      "iteration": 2,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 16777332,
+      "encryption_seconds": 0.047436,
+      "decryption_seconds": 0.049241,
+      "encryption_mib_per_second": 337.299,
+      "decryption_mib_per_second": 324.932,
+      "encryption_python_peak_bytes": 41961132,
+      "decryption_python_peak_bytes": 41961479,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 16777216,
+      "iteration": 3,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 16777332,
+      "encryption_seconds": 0.044484,
+      "decryption_seconds": 0.058417,
+      "encryption_mib_per_second": 359.677,
+      "decryption_mib_per_second": 273.891,
+      "encryption_python_peak_bytes": 41961132,
+      "decryption_python_peak_bytes": 41961479,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 67108864,
+      "iteration": 1,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 67109172,
+      "encryption_seconds": 0.138752,
+      "decryption_seconds": 0.173788,
+      "encryption_mib_per_second": 461.256,
+      "decryption_mib_per_second": 368.265,
+      "encryption_python_peak_bytes": 41961132,
+      "decryption_python_peak_bytes": 41961503,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 67108864,
+      "iteration": 2,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 67109172,
+      "encryption_seconds": 0.131712,
+      "decryption_seconds": 0.169377,
+      "encryption_mib_per_second": 485.908,
+      "decryption_mib_per_second": 377.855,
+      "encryption_python_peak_bytes": 41961156,
+      "decryption_python_peak_bytes": 41961527,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 67108864,
+      "iteration": 3,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 67109172,
+      "encryption_seconds": 0.138822,
+      "decryption_seconds": 0.174304,
+      "encryption_mib_per_second": 461.021,
+      "decryption_mib_per_second": 367.174,
+      "encryption_python_peak_bytes": 41961156,
+      "decryption_python_peak_bytes": 41961527,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 268435456,
+      "iteration": 1,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 268436532,
+      "encryption_seconds": 0.520349,
+      "decryption_seconds": 0.660837,
+      "encryption_mib_per_second": 491.977,
+      "decryption_mib_per_second": 387.387,
+      "encryption_python_peak_bytes": 41961156,
+      "decryption_python_peak_bytes": 41961752,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 268435456,
+      "iteration": 2,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 268436532,
+      "encryption_seconds": 0.541024,
+      "decryption_seconds": 0.647645,
+      "encryption_mib_per_second": 473.177,
+      "decryption_mib_per_second": 395.278,
+      "encryption_python_peak_bytes": 41961156,
+      "decryption_python_peak_bytes": 41961527,
+      "integrity_verified": true
+    },
+    {
+      "size_bytes": 268435456,
+      "iteration": 3,
+      "chunk_size_bytes": 8388608,
+      "encrypted_size_bytes": 268436532,
+      "encryption_seconds": 0.543047,
+      "decryption_seconds": 0.644966,
+      "encryption_mib_per_second": 471.414,
+      "decryption_mib_per_second": 396.92,
+      "encryption_python_peak_bytes": 41961156,
+      "decryption_python_peak_bytes": 41961527,
+      "integrity_verified": true
+    }
+  ]
+}

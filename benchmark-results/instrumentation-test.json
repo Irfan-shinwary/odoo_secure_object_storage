@@ -1,0 +1,60 @@
+{
+  "benchmark": "odoo-ir-attachment-secure-storage-e2e",
+  "timestamp_utc": "2026-11-28T11:06:34.534753+00:00",
+  "host": "Windows-10-10.0.26300-SP0",
+  "python": "3.10.11",
+  "odoo_url": "http://127.0.0.1:8040",
+  "database": "secure_storage_test5",
+  "sizes_mib": [
+    1
+  ],
+  "concurrency": [
+    1
+  ],
+  "iterations_per_worker": 1,
+  "successful_operations": 1,
+  "failed_operations": 0,
+  "all_integrity_checks_passed": true,
+  "summary": {
+    "1MiB_c1_upload": {
+      "samples": 1,
+      "latency_seconds_p50": 0.05182609998155385,
+      "latency_seconds_p95": 0.05182609998155385,
+      "latency_seconds_p99": 0.05182609998155385,
+      "throughput_mib_per_second_median": 19.295297164091526
+    },
+    "1MiB_c1_download": {
+      "samples": 1,
+      "latency_seconds_p50": 0.03721629999927245,
+      "latency_seconds_p95": 0.03721629999927245,
+      "latency_seconds_p99": 0.03721629999927245,
+      "throughput_mib_per_second_median": 26.869946771160734
+    }
+  },
+  "results": [
+    {
+      "size_mib": 1,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 0,
+      "expected_sha256": "9dacfe309571308cba369d8ad6bf672999757c324e000e71847bcc204ff657a7",
+      "integrity_passed": true,
+      "attachment_id": 362,
+      "upload_seconds": 0.05182609998155385,
+      "download_seconds": 0.03721629999927245,
+      "upload_mib_per_second": 19.295297164091526,
+      "download_mib_per_second": 26.869946771160734,
+      "downloaded_bytes": 1048576,
+      "actual_sha256": "9dacfe309571308cba369d8ad6bf672999757c324e000e71847bcc204ff657a7",
+      "store_fname_prefix": "44/44ccabde3c163709ac82a"
+    }
+  ],
+  "failures": [],
+  "notes": [
+    "Measures Odoo JSON-RPC ir.attachment create/read, including API/base64 overhead.",
+    "The addon path logs Vault, MinIO and crypto stage timings in the Odoo server log.",
+    "This client does not measure Odoo worker RSS; collect worker RSS/CPU with OS monitoring.",
+    "Each successful test attachment is deleted after verification.",
+    "Use only a dedicated staging database and bucket; never run against production."
+  ]
+}

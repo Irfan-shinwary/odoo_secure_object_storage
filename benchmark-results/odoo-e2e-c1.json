@@ -1,0 +1,218 @@
+{
+  "benchmark": "odoo-ir-attachment-secure-storage-e2e",
+  "timestamp_utc": "2026-11-28T10:25:21.140690+00:00",
+  "host": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.2",
+  "odoo_url": "http://127.0.0.1:8040",
+  "database": "secure_storage_test5",
+  "sizes_mib": [
+    1,
+    16,
+    64
+  ],
+  "concurrency": [
+    1
+  ],
+  "iterations_per_worker": 3,
+  "successful_operations": 9,
+  "failed_operations": 0,
+  "all_integrity_checks_passed": true,
+  "summary": {
+    "1MiB_c1_upload": {
+      "samples": 3,
+      "latency_seconds_p50": 0.0526802999956999,
+      "latency_seconds_p95": 0.05384780000895262,
+      "latency_seconds_p99": 0.05384780000895262,
+      "throughput_mib_per_second_median": 18.982427967980943
+    },
+    "1MiB_c1_download": {
+      "samples": 3,
+      "latency_seconds_p50": 0.03178630000911653,
+      "latency_seconds_p95": 0.05883180000819266,
+      "latency_seconds_p99": 0.05883180000819266,
+      "throughput_mib_per_second_median": 31.460094434180547
+    },
+    "16MiB_c1_upload": {
+      "samples": 3,
+      "latency_seconds_p50": 0.35587849997682497,
+      "latency_seconds_p95": 0.36948920000577345,
+      "latency_seconds_p99": 0.36948920000577345,
+      "throughput_mib_per_second_median": 44.95916443685677
+    },
+    "16MiB_c1_download": {
+      "samples": 3,
+      "latency_seconds_p50": 0.3512826999940444,
+      "latency_seconds_p95": 0.3619691999920178,
+      "latency_seconds_p99": 0.3619691999920178,
+      "throughput_mib_per_second_median": 45.547361143236664
+    },
+    "64MiB_c1_upload": {
+      "samples": 3,
+      "latency_seconds_p50": 1.1697978999873158,
+      "latency_seconds_p95": 1.2197035999852233,
+      "latency_seconds_p99": 1.2197035999852233,
+      "throughput_mib_per_second_median": 54.71030508833531
+    },
+    "64MiB_c1_download": {
+      "samples": 3,
+      "latency_seconds_p50": 1.172612800000934,
+      "latency_seconds_p95": 1.2006064000015613,
+      "latency_seconds_p99": 1.2006064000015613,
+      "throughput_mib_per_second_median": 54.57897099532687
+    }
+  },
+  "results": [
+    {
+      "size_mib": 1,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 0,
+      "expected_sha256": "9dacfe309571308cba369d8ad6bf672999757c324e000e71847bcc204ff657a7",
+      "integrity_passed": true,
+      "attachment_id": 214,
+      "upload_seconds": 0.05384780000895262,
+      "download_seconds": 0.03178630000911653,
+      "upload_mib_per_second": 18.570860830595535,
+      "download_mib_per_second": 31.460094434180547,
+      "downloaded_bytes": 1048576,
+      "actual_sha256": "9dacfe309571308cba369d8ad6bf672999757c324e000e71847bcc204ff657a7",
+      "store_fname_prefix": "44/44ccabde3c163709ac82a"
+    },
+    {
+      "size_mib": 1,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 1,
+      "expected_sha256": "75b53224fab81e31651f63fbab88efc2a0923df202c64b8710f93a6a7a2ece25",
+      "integrity_passed": true,
+      "attachment_id": 215,
+      "upload_seconds": 0.04560029998538084,
+      "download_seconds": 0.028882499987958,
+      "upload_mib_per_second": 21.929680294221605,
+      "download_mib_per_second": 34.623041648642975,
+      "downloaded_bytes": 1048576,
+      "actual_sha256": "75b53224fab81e31651f63fbab88efc2a0923df202c64b8710f93a6a7a2ece25",
+      "store_fname_prefix": "e4/e4fd8248b6600d2729c72"
+    },
+    {
+      "size_mib": 1,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 2,
+      "expected_sha256": "d69b1d2a0edcc180f74d1a28cf6bc1cc41ff717d20a73aef55aa422a0d86e576",
+      "integrity_passed": true,
+      "attachment_id": 216,
+      "upload_seconds": 0.0526802999956999,
+      "download_seconds": 0.05883180000819266,
+      "upload_mib_per_second": 18.982427967980943,
+      "download_mib_per_second": 16.997610133647864,
+      "downloaded_bytes": 1048576,
+      "actual_sha256": "d69b1d2a0edcc180f74d1a28cf6bc1cc41ff717d20a73aef55aa422a0d86e576",
+      "store_fname_prefix": "b6/b6a78bf2641439d2b2777"
+    },
+    {
+      "size_mib": 16,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 0,
+      "expected_sha256": "fd5bb5c072cfe8da06dde327f348819fec5329e0e8d82d6190ff472c99e2fcd8",
+      "integrity_passed": true,
+      "attachment_id": 217,
+      "upload_seconds": 0.36948920000577345,
+      "download_seconds": 0.3619691999920178,
+      "upload_mib_per_second": 43.303024823864924,
+      "download_mib_per_second": 44.20265591755551,
+      "downloaded_bytes": 16777216,
+      "actual_sha256": "fd5bb5c072cfe8da06dde327f348819fec5329e0e8d82d6190ff472c99e2fcd8",
+      "store_fname_prefix": "11/113a0837b8e7b2a8d4ea9"
+    },
+    {
+      "size_mib": 16,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 1,
+      "expected_sha256": "a7be420507b7990193f9af8c496c4af7a42a020760d9648806ebee96ffabba47",
+      "integrity_passed": true,
+      "attachment_id": 218,
+      "upload_seconds": 0.35587849997682497,
+      "download_seconds": 0.3512826999940444,
+      "upload_mib_per_second": 44.95916443685677,
+      "download_mib_per_second": 45.547361143236664,
+      "downloaded_bytes": 16777216,
+      "actual_sha256": "a7be420507b7990193f9af8c496c4af7a42a020760d9648806ebee96ffabba47",
+      "store_fname_prefix": "5a/5acc16255a10e14e30634"
+    },
+    {
+      "size_mib": 16,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 2,
+      "expected_sha256": "7d7f7d8c43032c99d907d6051ceb6603692db404536d80f160ff91ccb957b6b9",
+      "integrity_passed": true,
+      "attachment_id": 219,
+      "upload_seconds": 0.30920429999241605,
+      "download_seconds": 0.2911984999955166,
+      "upload_mib_per_second": 51.745722813015334,
+      "download_mib_per_second": 54.94533797477096,
+      "downloaded_bytes": 16777216,
+      "actual_sha256": "7d7f7d8c43032c99d907d6051ceb6603692db404536d80f160ff91ccb957b6b9",
+      "store_fname_prefix": "96/969c7ce8e94428097ee14"
+    },
+    {
+      "size_mib": 64,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 0,
+      "expected_sha256": "b2437b33a52034a641281896d3f027be2b63f6adac33f2db8259a0b19df3c45b",
+      "integrity_passed": true,
+      "attachment_id": 220,
+      "upload_seconds": 1.2197035999852233,
+      "download_seconds": 1.2006064000015613,
+      "upload_mib_per_second": 52.47176445226148,
+      "download_mib_per_second": 53.30639583456891,
+      "downloaded_bytes": 67108864,
+      "actual_sha256": "b2437b33a52034a641281896d3f027be2b63f6adac33f2db8259a0b19df3c45b",
+      "store_fname_prefix": "7e/7e807b4fdb7206ee1e900"
+    },
+    {
+      "size_mib": 64,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 1,
+      "expected_sha256": "95c311c1c609a9fca252a1d5be2d87e0ec3526eb27ab626b613ecafd76ef3e51",
+      "integrity_passed": true,
+      "attachment_id": 221,
+      "upload_seconds": 1.1697978999873158,
+      "download_seconds": 1.172612800000934,
+      "upload_mib_per_second": 54.71030508833531,
+      "download_mib_per_second": 54.57897099532687,
+      "downloaded_bytes": 67108864,
+      "actual_sha256": "95c311c1c609a9fca252a1d5be2d87e0ec3526eb27ab626b613ecafd76ef3e51",
+      "store_fname_prefix": "0c/0cdc616cda32a360b671e"
+    },
+    {
+      "size_mib": 64,
+      "concurrency": 1,
+      "worker": 0,
+      "run": 2,
+      "expected_sha256": "e27b14cda39a8d2e2a276c678fc11e012a12ab499b08d21c0d7394fb852dbb18",
+      "integrity_passed": true,
+      "attachment_id": 222,
+      "upload_seconds": 1.149802500003716,
+      "download_seconds": 1.0666765000205487,
+      "upload_mib_per_second": 55.661733210523685,
+      "download_mib_per_second": 59.99944687894323,
+      "downloaded_bytes": 67108864,
+      "actual_sha256": "e27b14cda39a8d2e2a276c678fc11e012a12ab499b08d21c0d7394fb852dbb18",
+      "store_fname_prefix": "62/6214eff8b8e91a5acb92b"
+    }
+  ],
+  "failures": [],
+  "notes": [
+    "Measures Odoo JSON-RPC ir.attachment create/read, including API/base64 overhead.",
+    "The addon path logs Vault, MinIO and crypto stage timings in the Odoo server log.",
+    "This client does not measure Odoo worker RSS; collect worker RSS/CPU with OS monitoring.",
+    "Each successful test attachment is deleted after verification.",
+    "Use only a dedicated staging database and bucket; never run against production."
+  ]
+}

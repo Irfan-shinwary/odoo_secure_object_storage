@@ -430,6 +430,52 @@ class TestBackupRestorePrimitives(TransactionCase):
                 backup_restore._is_symlink_or_reparse_point("C:/backup/normal")
             )
 
+    def test_checkpoint_rejects_windows_reparse_point_entry(self):
+        work_dir = self.location / "backup-reparse.partial"
+        entries_dir = work_dir / "entries"
+        objects_dir = work_dir / "objects"
+        entries_dir.mkdir(parents=True)
+        objects_dir.mkdir()
+        entry_file = entries_dir / ("a" * 32 + ".json")
+        entry_file.write_text("{}", encoding="utf-8")
+
+        fake_stat = SimpleNamespace(
+            st_mode=0,
+            st_file_attributes=0x400,
+        )
+        real_lstat = os.lstat
+
+        def lstat_with_reparse_point(path):
+            if Path(path) == entry_file:
+                return fake_stat
+            return real_lstat(path)
+
+        client = SimpleNamespace()
+        with patch.object(
+            backup_restore.os,
+            "lstat",
+            side_effect=lstat_with_reparse_point,
+        ):
+            with patch.object(
+                backup_restore.object_storage,
+                "_client",
+                return_value=client,
+            ):
+                with self.assertRaisesRegex(
+                    backup_restore.BackupRestoreError,
+                    "symbolic links or reparse points",
+                ):
+                    backup_restore.backup_batch(
+                        str(self.location),
+                        str(work_dir),
+                        str(self.location / "backup-reparse"),
+                        "source-bucket",
+                        None,
+                        1,
+                        0,
+                        0,
+                    )
+
 
     def test_object_stat_snapshot_rejects_missing_size(self):
         before = SimpleNamespace(

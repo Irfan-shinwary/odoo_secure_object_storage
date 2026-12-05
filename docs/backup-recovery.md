@@ -9,7 +9,7 @@ The addon includes an object-level backup workflow for the current configured Mi
 Before enabling this feature:
 
 1. Set `ODOO_SECURE_STORAGE_BACKUP_ROOTS` in the Odoo service environment to one or more absolute, pre-created server-side directories. On Windows, separate multiple roots with the platform path separator (semicolon).
-2. Ensure the Odoo service account can create, read and delete files only where required. Prefer a separate disk or NAS from the MinIO data volume.
+2. Ensure the Odoo service account can create, read and delete files only where required. Prefer a separate disk or NAS from the MinIO data volume. The addon cannot reliably determine whether an approved host path shares the same physical storage or failure domain as a MinIO Docker volume; the operator must verify this from the host/container storage configuration.
 3. Register a child directory beneath an approved root in **Secure Storage → Backup Management → Backup Locations**.
 4. Configure the default location, schedule, batch size and retention count. Automatic scheduling is disabled by default.
 5. Quiesce writes to the source bucket during a backup window. MinIO object listing is not a point-in-time snapshot; writes and deletes during inventory can otherwise result in a mixed-time backup.

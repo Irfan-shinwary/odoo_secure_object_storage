@@ -45,7 +45,7 @@ class SecureStorageBackupLocation(models.Model):
                     ("state", "in", ["queued", "running"]),
                 ]) or self.env["secure.storage.restore"].search_count([
                     ("location_id", "=", record.id),
-                    ("state", "in", ["queued", "running"]),
+                    ("state", "in", ["draft", "preflight", "queued", "running"]),
                 ]):
                     raise UserError(_("A location used by an active operation cannot be changed."))
         return super().write(vals)
@@ -75,6 +75,17 @@ class SecureStorageBackupConfig(models.Model):
          "Only one backup configuration is allowed."),
     ]
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        if not self.env.su and any(
+            "last_scheduled_date" in vals for vals in vals_list
+        ):
+            raise UserError(_(
+                "The last scheduled date is managed automatically "
+                "by the backup scheduler."
+            ))
+        return super().create(vals_list)
+
     @api.model
     def get_config(self):
         record = self.sudo().search([("code", "=", "main")], limit=1)
@@ -94,6 +105,13 @@ class SecureStorageBackupConfig(models.Model):
             if not 1 <= record.batch_size <= 500:
                 raise ValidationError(_("Batch size must be between 1 and 500."))
 
+    def write(self, vals):
+        if "last_scheduled_date" in vals and not self.env.su:
+            raise UserError(_(
+                "The last scheduled date is managed automatically "
+                "by the backup scheduler."
+            ))
+        return super().write(vals)
 
 class SecureStorageBackup(models.Model):
     _name = "secure.storage.backup"
@@ -163,13 +181,7 @@ class SecureStorageBackup(models.Model):
             ], order="completed_at desc, id desc")
             for job in completed[config.retention_count:]:
                 try:
-                    # A restore draft or active operation pins its source backup.
-                    pinned = self.env["secure.storage.restore"].sudo().search_count([
-                        ("backup_path", "=", job.backup_path),
-                        ("state", "in", ["draft", "queued", "running"]),
-                    ])
-                    if pinned:
-                        continue
+                    # Serialize the pin check and deletion against restore creation.
                     self.env.cr.execute(
                         "SELECT pg_try_advisory_xact_lock(%s)",
                         (7419202603,),
@@ -177,10 +189,17 @@ class SecureStorageBackup(models.Model):
                     lock_row = self.env.cr.fetchone()
                     if not lock_row or not lock_row[0]:
                         return False
+
+                    # A restore draft or active operation pins its source backup.
+                    pinned = self.env["secure.storage.restore"].sudo().search_count([
+                        ("backup_path", "=", job.backup_path),
+                        ("state", "in", ["draft", "preflight", "queued", "running"]),
+                    ])
+                    if pinned:
+                        continue
                     root = backup_restore.validate_backup_location(location.path)
                     candidate = Path(job.backup_path)
-                    if candidate.is_symlink():
-                        raise backup_restore.BackupRestoreError("Refusing to prune a symbolic-link backup path.")
+                    backup_restore._reject_symlink_components(candidate)
                     resolved = candidate.resolve(strict=True)
                     if resolved.parent != root or resolved.name != ("minio-backup-" + job.backup_uuid):
                         raise backup_restore.BackupRestoreError("Backup path is outside its managed location.")
@@ -346,6 +365,18 @@ class SecureStorageRestore(models.Model):
                 raise UserError(_("Select an active approved backup location."))
             if not vals.get("backup_path"):
                 raise UserError(_("Select a backup directory."))
+
+        self.env.cr.execute(
+            "SELECT pg_try_advisory_xact_lock(%s)",
+            (7419202603,),
+        )
+        lock_row = self.env.cr.fetchone()
+        if not lock_row or not lock_row[0]:
+            raise UserError(_(
+                "A backup, restore, or retention operation is running. "
+                "Retry creating this restore after it completes."
+            ))
+
         return super().create(vals_list)
 
     def action_queue_restore(self):
@@ -372,7 +403,8 @@ class SecureStorageRestore(models.Model):
 
     @api.model
     def _process_queued_batch(self):
-        # A different lock from backup; restore operations are serialized.
+        # Use the shared storage-operation lock to serialize backup,
+        # restore, and retention workers.
         self.env.cr.execute("SELECT pg_try_advisory_xact_lock(%s)", (7419202603,))
         if not self.env.cr.fetchone()[0]:
             _logger.info("MinIO storage operation skipped: another backup/restore worker holds the lock.")

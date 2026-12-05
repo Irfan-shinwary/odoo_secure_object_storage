@@ -62,7 +62,7 @@ Configure `ODOO_SECURE_STORAGE_BACKUP_ROOTS` in the Odoo server process environm
 $env:ODOO_SECURE_STORAGE_BACKUP_ROOTS = "D:\OdooSecureStorageBackups"
 ~~~
 
-On Linux, use a colon-separated list such as `/srv/odoo-backups:/mnt/secure-backup`. Create each root in advance and grant write/execute access only to the Odoo service account and authorized backup operators. Register a location in Secure Storage → Backup Management → Backup Locations; its path must be within an approved root. The destination is on the Odoo server, not the administrator's browser workstation. Prefer a separate disk or NAS from the MinIO data volume.
+On Linux, use a colon-separated list such as `/srv/odoo-backups:/mnt/secure-backup`. Create each root in advance and grant write/execute access only to the Odoo service account and authorized backup operators. Register a location in Secure Storage → Backup Management → Backup Locations; its path must be within an approved root. The destination is on the Odoo server, not the administrator's browser workstation. Prefer a separate disk or NAS from the MinIO data volume. The addon cannot reliably determine whether an approved host path shares the same physical storage or failure domain as a MinIO Docker volume; the operator must verify this from the host/container storage configuration.
 
 ### Manual and scheduled backups
 
@@ -70,7 +70,7 @@ Create a backup record from Backup Records and select an approved location. A sc
 
 A completed object-level backup contains a manifest, a COMPLETE marker, and one ciphertext file per object. The manifest includes object keys, object sizes, content types, user metadata and SHA-256 digests. It contains no MinIO credentials, Vault token, or plaintext DEKs.
 
-V1 captures the current visible object state only. It does not preserve historical MinIO object versions or delete-marker history. The source bucket's versioning status is recorded as informational metadata; this feature does not change bucket versioning configuration. The backup operation checks each object's ETag and size before/after reading, but a whole-bucket snapshot is not atomic if applications continue writing during inventory. For an application-consistent point-in-time backup, quiesce writes during the backup window or use an independently supported MinIO snapshot/replication mechanism.
+V1 captures the current visible object state only. It does not preserve historical MinIO object versions or delete-marker history. The source bucket's versioning status is recorded as informational metadata; this feature does not change bucket versioning configuration. The backup operation compares each object's ETag, size, user metadata, content type, and available version/last-modified identifiers before and after reading, but a whole-bucket snapshot is not atomic if applications continue writing during inventory. For an application-consistent point-in-time backup, quiesce writes during the backup window or use an independently supported MinIO snapshot/replication mechanism.
 
 ### Restore
 

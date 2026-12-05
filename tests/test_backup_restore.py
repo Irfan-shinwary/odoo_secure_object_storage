@@ -436,8 +436,12 @@ class TestBackupRestorePrimitives(TransactionCase):
         objects_dir = work_dir / "objects"
         entries_dir.mkdir(parents=True)
         objects_dir.mkdir()
+
         entry_file = entries_dir / ("a" * 32 + ".json")
-        entry_file.write_text("{}", encoding="utf-8")
+        entry_file.write_text(
+            '{"object_name":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}',
+            encoding="utf-8",
+        )
 
         fake_stat = SimpleNamespace(
             st_mode=0,
@@ -446,11 +450,12 @@ class TestBackupRestorePrimitives(TransactionCase):
         real_lstat = os.lstat
 
         def lstat_with_reparse_point(path):
-            if Path(path) == entry_file:
+            if Path(path).name == entry_file.name:
                 return fake_stat
             return real_lstat(path)
 
         client = SimpleNamespace()
+
         with patch.object(
             backup_restore.os,
             "lstat",
@@ -475,7 +480,6 @@ class TestBackupRestorePrimitives(TransactionCase):
                         0,
                         0,
                     )
-
 
     def test_object_stat_snapshot_rejects_missing_size(self):
         before = SimpleNamespace(

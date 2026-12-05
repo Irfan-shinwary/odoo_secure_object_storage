@@ -1,6 +1,6 @@
 # Security Review and Release Readiness Assessment
 
-**Scope:** static review of the current main-branch Odoo 17 addon implementation and its operator documentation.
+**Scope:** maintainer-facing static review of the Odoo 17 addon implementation on `feature/minio-backup-restore`. This document must be refreshed against the exact release tag before production approval.
 
 **Purpose:** record the implemented security architecture, operational controls and remaining validation requirements. This document is not an independent penetration test, formal audit, security certification or production approval.
 
@@ -92,21 +92,16 @@ The static attachment master-key setting and ODOOENC1/ODOOENC2 compatibility rea
 
 ## 4. Validation evidence and status
 
-The maintainer reported the following development-environment validation before the legacy-removal consolidation was merged into main:
+The maintainer reported successful development-environment checks for the Vault-backed attachment write/read path, including live Odoo upload/download, PostgreSQL secure-minio:// references, MinIO object metadata and the ODSDOC01 header. The maintainer also reported that the complete addon suite passed with 69 tests on commit `a13ab3d` before the subsequent checkpoint reparse-point regression test and backup-view wording updates were added.
 
-- The automated addon suite completed with 15 tests and no failures or errors.
-- Live Odoo upload and download succeeded.
-- A recent attachment was confirmed in PostgreSQL with a secure-minio:// reference.
-- The corresponding MinIO object existed and had the expected storage-format, plaintext-size, plaintext-SHA-256 and wrapped-key metadata.
-- The object header matched ODSDOC01.
+The latest branch source has been reviewed statically, but the complete suite has not yet been rerun against the current branch head. The reported live-service checks also predate the latest backup/restore changes. No GitHub Actions workflow is configured in this repository, so there is no CI result for the current branch head.
 
-These checks validate the implemented Vault-backed write/read path in the maintainer's development environment. They do not constitute an independent security assessment.
-
-**Required after the final main-branch consolidation:** rerun the complete automated test suite against the merged main branch, including the updated cache-invalidation assertions and per-attachment wrapped-DEK uniqueness test. Repeat the live Odoo upload/download check after pulling the final main commit.
+These checks and source review are engineering evidence only. They do not constitute an independent security assessment.
 
 ## 5. Release checklist
 
-- [ ] Run the full addon test suite on the final main commit in a disposable Odoo 17 test database.
+- [ ] Run the full addon test suite on the exact release commit in a disposable Odoo 17 test database.
+- [ ] Run the new backup checkpoint reparse-point regression test on Windows and verify the complete suite count.
 - [ ] Install the addon on a clean Odoo 17 database.
 - [ ] Verify upload, uncached read/download, update, empty file, multi-chunk file and deletion.
 - [ ] Verify Vault-unavailable and MinIO-unavailable failure handling.

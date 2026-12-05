@@ -55,7 +55,10 @@
                     <div class="alert alert-warning" role="alert">
                         V1 backs up the current object state only. Historical MinIO
                         versions and delete-marker history are not retained. The
-                        retention setting is reserved; automated deletion is not enabled.
+                        Automated retention cleanup runs daily and removes older completed
+                        backup sets beyond the configured retention count for each location.
+                        Backups referenced by draft or active restore operations are retained.
+                        Keep independent off-host copies for disaster recovery.
                     </div>
                     <div class="alert alert-info" role="alert">
                         The scheduled backup uses the scheduler user's configured timezone.

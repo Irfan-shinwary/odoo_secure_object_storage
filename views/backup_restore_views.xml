@@ -54,7 +54,7 @@
                     </group>
                     <div class="alert alert-warning" role="alert">
                         V1 backs up the current object state only. Historical MinIO
-                        versions and delete-marker history are not retained. The
+                        versions and delete-marker history are not retained.
                         Automated retention cleanup runs daily and removes older completed
                         backup sets beyond the configured retention count for each location.
                         Backups referenced by draft or active restore operations are retained.

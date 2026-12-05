@@ -396,10 +396,7 @@ def backup_batch(
     durable_bytes = 0
 
     for entry_file in sorted(entries_dir.glob("*.json")):
-        if entry_file.is_symlink():
-            raise BackupRestoreError(
-                "Backup checkpoint contains a symbolic link."
-            )
+        _reject_symlink_components(entry_file)
 
         with open(entry_file, "r", encoding="utf-8") as stream:
             saved_entry = json.load(stream)

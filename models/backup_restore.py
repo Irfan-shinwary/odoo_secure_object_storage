@@ -332,6 +332,12 @@ class SecureStorageRestore(models.Model):
         "secure.storage.backup.location", required=True, ondelete="restrict"
     )
     backup_path = fields.Char(required=True)
+    target_bucket = fields.Char(
+        string="Configured Target Bucket",
+        readonly=True,
+        default=lambda self: os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip(),
+        help="Captured when the restore operation is created. Must match the source bucket recorded in the backup manifest.",
+    )
     state = fields.Selection(
         [("draft", "Draft"), ("preflight", "Preflight"), ("queued", "Queued"), ("running", "Running"),
          ("done", "Completed"), ("failed", "Failed"),
@@ -393,7 +399,25 @@ class SecureStorageRestore(models.Model):
                 )
             except backup_restore.BackupRestoreError as exc:
                 raise UserError(str(exc)) from exc
+            source_bucket = manifest.get("source_bucket")
+            configured_bucket = os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip()
+            target_bucket = (record.target_bucket or "").strip()
+            if not isinstance(source_bucket, str) or not source_bucket.strip():
+                raise UserError(_("The backup manifest does not identify its source bucket."))
+            if not target_bucket or target_bucket != configured_bucket:
+                raise UserError(_(
+                    "The configured MinIO bucket changed after this restore draft was created. "
+                    "Create a new restore operation after confirming the target bucket."
+                ))
+            if target_bucket != source_bucket:
+                raise UserError(_(
+                    "Restore target bucket mismatch. This backup was created from bucket "
+                    "'%(source)s', but this Odoo instance is configured to use "
+                    "'%(target)s'. Set ODOO_SECURE_MINIO_BUCKET to '%(source)s' "
+                    "and create a new restore operation. No objects have been restored."
+                ) % {"source": source_bucket, "target": target_bucket})
             record.sudo().write({
+                "target_bucket": source_bucket,
                 "total_objects": len(manifest["objects"]),
                 "preflight_index": 0,
                 "next_index": 0,
@@ -417,7 +441,7 @@ class SecureStorageRestore(models.Model):
             checked = backup_restore.preflight_restore_batch(
                 job.location_id.path,
                 job.backup_path,
-                os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip(),
+                job.target_bucket,
                 job.preflight_index,
                 config.batch_size,
             )
@@ -430,7 +454,7 @@ class SecureStorageRestore(models.Model):
         result = backup_restore.restore_batch(
             job.location_id.path,
             job.backup_path,
-            os.getenv("ODOO_SECURE_MINIO_BUCKET", "").strip(),
+            job.target_bucket,
             job.next_index,
             config.batch_size,
         )

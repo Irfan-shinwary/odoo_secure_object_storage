@@ -713,6 +713,50 @@ class TestBackupRestorePrimitives(TransactionCase):
             backup_restore._object_stat_unchanged(before, missing_timestamp)
         )
 
+    def test_restore_rejects_target_bucket_mismatch_before_preflight(self):
+        backup_group = self.env.ref(
+            "odoo_secure_object_storage.group_secure_storage_backup_manager"
+        )
+        backup_group.sudo().write({"users": [(4, self.env.uid)]})
+
+        backup_dir = self.location / "backup-bucket-mismatch"
+        (backup_dir / "objects").mkdir(parents=True)
+        (backup_dir / "COMPLETE").write_text("complete\\n", encoding="ascii")
+        (backup_dir / "manifest.json").write_text(json.dumps({
+            "schema_version": backup_restore.MANIFEST_SCHEMA_VERSION,
+            "backup_type": "encrypted-object-payload-and-metadata",
+            "source_bucket": "odoo-secure-documents",
+            "object_count": 0,
+            "objects": [],
+        }), encoding="utf-8")
+
+        location = self.env["secure.storage.backup.location"].create({
+            "name": "Bucket Mismatch Test Location",
+            "path": str(self.location),
+        })
+
+        previous_bucket = os.environ.get("ODOO_SECURE_MINIO_BUCKET")
+        os.environ["ODOO_SECURE_MINIO_BUCKET"] = "odoo-secure-restore-test"
+        try:
+            restore = self.env["secure.storage.restore"].create({
+                "location_id": location.id,
+                "backup_path": str(backup_dir),
+                "maintenance_confirmed": True,
+            })
+            self.assertEqual(
+                restore.target_bucket,
+                "odoo-secure-restore-test",
+            )
+            with self.assertRaisesRegex(UserError, "Restore target bucket mismatch"):
+                restore.action_queue_restore()
+            self.assertEqual(restore.state, "draft")
+            self.assertEqual(restore.preflight_index, 0)
+        finally:
+            if previous_bucket is None:
+                os.environ.pop("ODOO_SECURE_MINIO_BUCKET", None)
+            else:
+                os.environ["ODOO_SECURE_MINIO_BUCKET"] = previous_bucket
+
     def test_draft_restore_prevents_backup_location_path_change(self):
         backup_group = self.env.ref(
             "odoo_secure_object_storage.group_secure_storage_backup_manager"

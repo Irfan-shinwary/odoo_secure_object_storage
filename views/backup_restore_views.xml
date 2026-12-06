@@ -170,6 +170,7 @@
                             <field name="name"/>
                             <field name="location_id"/>
                             <field name="backup_path"/>
+                            <field name="target_bucket" readonly="1"/>
                             <field name="maintenance_confirmed"/>
                         </group>
                         <group>
